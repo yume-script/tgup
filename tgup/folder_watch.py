@@ -670,6 +670,7 @@ class Plan(tuple):
     def __new__(cls, args, notes, pre=(), encoder="cpu"):
         obj = super().__new__(cls, (args, notes))
         obj.pre, obj.encoder = list(pre), encoder
+        obj.gpu_full = False   # 풀기·줄이기·인코딩을 모두 그래픽 칩에서 (화면을 CPU로 내려받지 않음)
         return obj
 
 
@@ -701,6 +702,19 @@ def hw_decode_args(enc):
     if name == "nvenc":
         return ["-hwaccel", "cuda"]
     return []
+
+
+# 그래픽 칩(VAAPI - Intel·AMD)이 풀 수 있다고 보는 원본 코덱. 그 밖의 것(mpeg4 등)은 CPU로 풀어 올려 보낸다
+GPU_DECODE = {"h264", "hevc", "mpeg2video", "vp9", "av1", "vc1"}
+
+
+def gpu_full_ok(enc, v, burn_sub):
+    """풀기·줄이기·인코딩을 모두 그래픽 칩에서 할 수 있나: Intel·AMD 하드웨어 인코더 + 그래픽 카드로 원본 풀기 켬 +
+    자막을 입히지 않음(글자를 그리는 것은 CPU) + 그래픽 칩이 푸는 코덱. 예전엔 늘 화면을 CPU로 내려받아 CPU가 줄이고 다시
+    올려 보냈다 - CPU가 바쁜 서버(N100 등)에서는 그 왕복 때문에 0.1배속까지 느려졌다"""
+    enc = enc or {}
+    return (enc.get("name") in ("qsv", "vaapi") and enc.get("hw_decode", True) and enc.get("gpu_full", True) and not burn_sub
+            and str((v or {}).get("codec_name") or "") in GPU_DECODE and os.path.exists(enc.get("device") or VAAPI_DEVICE))
 
 
 _HW_OK = {}
@@ -783,9 +797,16 @@ def encode_plan(info, ext, height_cap, burn_sub=None, enc=None):
             notes.append("자막 입힘")
         if not scale and not burn_sub:
             notes.append("H.264로 인코딩")
-        pre, vf, codec = video_encoder(enc, 23 if scale else 21, vf)
-        if (enc or {}).get("hw_decode", True):
-            pre = hw_decode_args(enc) + pre
+        gpu = gpu_full_ok(enc, v, burn_sub)
+        if gpu:   # 화면이 그래픽 칩 메모리에 그대로 - 줄이기(scale_vaapi)·10비트 -> 8비트(nv12)도 그래픽 칩이, 인코딩은 h264_vaapi
+            pre = ["-hwaccel", "vaapi", "-hwaccel_device", (enc or {}).get("device") or VAAPI_DEVICE, "-hwaccel_output_format", "vaapi"]
+            vf = [f"scale_vaapi=w=-2:h={height_cap}:format=nv12" if scale else "scale_vaapi=format=nv12"]
+            codec = ["-c:v", "h264_vaapi", "-qp", str((23 if scale else 21) + 2), "-profile:v", "high"]
+            notes.append("그래픽 칩에서 모두")
+        else:
+            pre, vf, codec = video_encoder(enc, 23 if scale else 21, vf)
+            if (enc or {}).get("hw_decode", True):
+                pre = hw_decode_args(enc) + pre
         args += (["-vf", ",".join(vf)] if vf else []) + codec
     if a is None:
         pass
@@ -802,4 +823,6 @@ def encode_plan(info, ext, height_cap, burn_sub=None, enc=None):
             notes.append("한국어 음성만" if a_ko else "첫 음성만 (한국어 음성 없음)")
     if v_ok and a_ok and a_first:
         notes.append("mp4로 다시 담음")
-    return Plan(args + ["-movflags", "+faststart"], notes, pre, "copy" if v_ok else (enc or {}).get("name", "cpu"))
+    plan = Plan(args + ["-movflags", "+faststart"], notes, pre, "copy" if v_ok else (enc or {}).get("name", "cpu"))
+    plan.gpu_full = bool(not v_ok and gpu)
+    return plan
