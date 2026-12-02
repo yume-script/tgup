@@ -22,8 +22,10 @@
   HEVC·AC3·DTS·MP3 소리는 앱에서 받기만 되고 재생이 안 되거나 소리가 끊기므로 필요한 만큼만 다시 담거나 인코딩한다
   (이미 H.264/AAC mp4면 그대로). '동영상'(미디어)으로 보내 미리보기 그림이 붙고 받기 전에 바로 재생된다 (파일로 보내지 않는다).
   한도(일반 2GB / 프리미엄 4GB)를 넘으면 나눈 조각도 각각 바로 재생되는 mp4다.
-- 네트워크 드라이브(rclone mount 등)에 있는 원본은 그대로 읽으며 인코딩하지 않고, 먼저 이 서버(임시 폴더)로 복사한 뒤 인코딩한다
-  (읽기가 느리고 끊겨서). 옆에 있는 자막 파일도 같이 복사한다. 임시 폴더에 자리가 모자라면 올리지 않고 알린다.
+- 네트워크 드라이브(rclone mount 등)에 있는 원본은 설정 mount_direct(기본 켬)면 복사하지 않고 마운트에서 바로 읽는다:
+  인코딩이 필요 없으면 바로 올리고, 필요하면 ffmpeg가 마운트에서 읽으며 인코딩한다 (결과만 임시 폴더에). 바로 읽다 실패하면
+  그 파일만 예전처럼 이 서버(임시 폴더)로 복사한 뒤 다시 하고, 인코딩 없이 나눠 올려야 하는 큰 파일도 복사한다.
+  mount_direct를 끄면 예전처럼 늘 먼저 복사한다 (옆 자막 파일도 같이). 임시 폴더에 자리가 모자라면 올리지 않고 알린다.
 - 올린 영상마다 Plex의 작품 정보(포스터·배경·줄거리·장르·출연·회차 제목/줄거리/스틸)를 텔레그램 색인에 같이 남겨
   (telegram_src.plex_meta_put) YMPlayer의 텔레그램 화면이 TMDB 없이도 Plex처럼 보인다.
 
@@ -461,7 +463,7 @@ def clean_settings(raw):
     par = num(raw.get("upload_parallel"), 0, 8, 0)
     par = par if par in UPLOAD_PARALLEL else 0
     return {"interval": num(raw.get("interval"), 2, 1440, 10), "max_gb": max_gb, "max_gb_v": 1, "encoder": encoder,
-            "cpu_preset": preset, "encode_priority": prio, "hw_decode": bool(raw.get("hw_decode", True)), "hours": hours, "encode_slots": slots, "exclude": clean_exclude(raw.get("exclude")), "rules": rules,
+            "cpu_preset": preset, "encode_priority": prio, "hw_decode": bool(raw.get("hw_decode", True)), "mount_direct": bool(raw.get("mount_direct", True)), "hours": hours, "encode_slots": slots, "exclude": clean_exclude(raw.get("exclude")), "rules": rules,
             "upload_parallel": par,
             # 하드섭 자동 판단 (선택): 자막 기다리는 항목의 5분 간격 장면을 LLM(이미지를 보는 모델)에게 보여 판단 - tgup/hardsub_llm.py
             "hardsub_llm": hardsub_llm.settings(raw.get("hardsub_llm"))}
@@ -2680,14 +2682,17 @@ class Mirror:
         mount_note, info = "", None
         try:
             local = local_file
-            copied = False
+            copied = on_mount = False
             if not local_ok:   # Plex가 다른 컴퓨터면 받아 온다
                 local = os.path.join(tmp, name)
                 await self._download(cfg, src, part["key"], local, fields["name"], size)
-            elif folder_watch.on_network_drive(local_file):   # rclone mount 등: 서버로 복사해 놓고 인코딩 (자막 파일도)
-                # (마운트로 못 읽으면 그 파일만 vfs/forget -> 다시 -> 원격에서 직접 받기)
-                local, side, info, mount_note = await self._bring_local_safe(local_file, side, tmp, fields["name"])
-                copied = True
+            elif folder_watch.on_network_drive(local_file):
+                if load_settings().get("mount_direct", True):   # 복사하지 않고 마운트에서 바로 (실패하면 그때 복사)
+                    on_mount = True
+                else:   # rclone mount 등: 서버로 복사해 놓고 인코딩 (자막 파일도)
+                    # (마운트로 못 읽으면 그 파일만 vfs/forget -> 다시 -> 원격에서 직접 받기)
+                    local, side, info, mount_note = await self._bring_local_safe(local_file, side, tmp, fields["name"])
+                    copied = True
             # 외부 자막 파일 (내장 자막은 영상 안에 그대로 들어 있다)
             sub_files, seen, sub_fail = [], set(), 0
             for x in subs:
@@ -2743,9 +2748,11 @@ class Mirror:
             out = os.path.join(tmp, f"{stem}.enc.mp4")
             plan, did_burn = None, False
             if transcode.ffmpeg_path() and info:
-                plan, did_burn, why = await self._encode_burn(
-                    local, lambda enc, b: folder_watch.encode_plan(info, ext, rule["height"], b, enc), out, duration, fields["name"], tmp, burn_name)
+                plan, did_burn, why, again = await self._encode_burn_mount(
+                    on_mount, local, lambda enc, b: folder_watch.encode_plan(info, ext, rule["height"], b, enc), out, duration, fields["name"], tmp, burn_name)
                 burn_skip = burn_skip or why
+                if again:
+                    (local, info), copied, on_mount = again, True, False
             if plan:
                 enc_used = folder_watch.ENCODER_NAMES.get(plan.encoder, "")
                 remux_notes = [n for n in plan[1] if n not in ("자막 입힘",) and "p로 줄임" not in n]
@@ -2764,9 +2771,12 @@ class Mirror:
                 scaled = False
             thumb = await self._art(cfg, src, m.get("thumb") or m.get("grandparentThumb") or m.get("parentThumb"), 320, tmp)
             thumb = thumb if thumb and os.path.getsize(thumb) <= 200 * 1024 else None
-            # 나누기 (각 조각이 따로 재생되게 시간으로)
+            # 나누기 (각 조각이 따로 재생되게 시간으로) - 마운트의 원본을 그대로 나눠야 하면 먼저 서버로 (여러 번 읽음)
             pieces = [(local, 0, duration)]
             if os.path.getsize(local) > limit:
+                if on_mount:
+                    local, _s, _i, _h = await self._bring_local_safe(local, [], tmp, fields["name"])
+                    copied, on_mount = True, False
                 pieces = await self._split(local, os.path.join(tmp, stem), ext, duration, limit, fields["name"])
             caption = make_caption(rule["caption"], fields)
             sent_subs = await self._send_pieces(client, peer, pieces, name, caption, width, height, thumb, sub_files,
@@ -2781,6 +2791,8 @@ class Mirror:
         notes = ["자막 기다리지 않고 바로 올림"] if direct else []
         if copied:
             notes.append("서버로 복사 후 처리")
+        elif on_mount:
+            notes.append("마운트에서 바로 인코딩" if plan else "마운트에서 바로 올림 (복사 안 함)")
         if burned:
             notes.append("자막 입혀 인코딩")
         if scaled:
@@ -2815,7 +2827,7 @@ class Mirror:
         크면 720p로 줄이고, 자막 파일이 있으면 화면에 입혀서 올린다"""
         folder = rule["folder"]
         remote = folder_watch.is_remote(folder)
-        copied = False
+        copied = on_mount = False
         self._cur_sig = (self._job or {}).get("sig") or ""
         fields = folder_watch.file_fields(key, rule["section_title"])
         if extra_fields:   # 유튜브: 영상 제목·채널·날짜·주소 (파일 이름에서 짐작하지 않음)
@@ -2892,11 +2904,14 @@ class Mirror:
                     sub_files.append((dest, sub_lang(lang), sext))
             else:
                 sub_files = [(pth, lang, sext) for pth, lang, sext in side]
-                if folder_watch.on_network_drive(local):   # rclone mount 폴더: 서버로 복사해 놓고 인코딩 (자막 파일도)
-                    # (마운트로 못 읽으면 그 파일만 vfs/forget -> 다시 -> 원격에서 직접 받기)
-                    local, sub_files, info, how = await self._bring_local_safe(local, sub_files, tmp, fields["name"])
-                    mount_note = how or mount_note
-                    copied = True
+                if folder_watch.on_network_drive(local):
+                    if load_settings().get("mount_direct", True) and info:   # 복사하지 않고 마운트에서 바로 (실패하면 그때 복사)
+                        on_mount = True
+                    else:   # rclone mount 폴더: 서버로 복사해 놓고 인코딩 (자막 파일도)
+                        # (마운트로 못 읽으면 그 파일만 vfs/forget -> 다시 -> 원격에서 직접 받기)
+                        local, sub_files, info, how = await self._bring_local_safe(local, sub_files, tmp, fields["name"])
+                        mount_note = how or mount_note
+                        copied = True
             if not info:
                 raise RuntimeError("영상 정보를 읽지 못했습니다 (ffprobe).")
             duration = folder_watch.duration(info)
@@ -2911,9 +2926,11 @@ class Mirror:
                     burn = await self._burn_source(local, sub_files, inside, tmp, fields["name"])
             # 4) 인코딩 (필요할 때만)
             out = os.path.join(tmp, f"{stem}.mp4")
-            plan, did_burn, why = await self._encode_burn(
-                local, lambda enc, b: folder_watch.encode_plan(info, ext, rule["height"], b, enc), out, duration, fields["name"], tmp, burn)
+            plan, did_burn, why, again = await self._encode_burn_mount(
+                on_mount, local, lambda enc, b: folder_watch.encode_plan(info, ext, rule["height"], b, enc), out, duration, fields["name"], tmp, burn)
             burn_skip = burn_skip or why
+            if again:
+                (local, info), copied, on_mount = again, True, False
             burn = burn if did_burn else None
             notes = []
             if plan:
@@ -2930,6 +2947,9 @@ class Mirror:
             if os.path.getsize(local) > limit:
                 if duration <= 0:
                     raise RuntimeError("파일이 한도보다 큰데 길이를 몰라 나눌 수 없습니다.")
+                if on_mount:   # 마운트의 원본을 그대로 나눠야 하면 먼저 서버로 (여러 번 읽음)
+                    local, _s, _i, _h = await self._bring_local_safe(local, [], tmp, fields["name"])
+                    copied, on_mount = True, False
                 pieces = await self._split(local, os.path.join(tmp, stem), ext, duration, limit, fields["name"])
             thumb = os.path.join(tmp, "thumb.jpg")
             ok, _err = await self._ffmpeg("-ss", f"{min(60.0, duration * 0.1):.1f}", "-i", local, "-frames:v", "1",
@@ -2951,6 +2971,8 @@ class Mirror:
             notes.insert(0, "자막 기다리지 않고 바로 올림")
         if copied:
             notes.insert(0, "서버로 복사 후 처리")
+        elif on_mount:
+            notes.insert(0, "마운트에서 바로 인코딩" if plan else "마운트에서 바로 올림 (복사 안 함)")
         if burn_skip:
             notes.append(burn_skip)
         if len(msgs) > 1:
@@ -3424,6 +3446,25 @@ class Mirror:
         ok, how = await mountfix.forget(path)
         log.warning("자동 올리기: 마운트로 읽지 못함 (%s) - %s: %s", path, why, how if ok else f"vfs/forget 못 함 ({how})")
         return ok
+
+    async def _encode_burn_mount(self, on_mount, local, make, out, duration, title, tmp, burn_name):
+        """_encode_burn - 마운트에서 바로 읽다 실패하면(on_mount) 그 파일을 서버로 복사해 한 번 더.
+        돌려주는 값: (plan, 입혔는지, 못 입힌 까닭, 다시 한 경우 (복사한 경로, ffprobe 결과) 아니면 None)"""
+        hw_before = dict(folder_watch._HW_OK)
+        try:
+            return (*await self._encode_burn(local, make, out, duration, title, tmp, burn_name), None)
+        except RuntimeError as e:
+            if not on_mount or self.cancelled():
+                raise
+            log.warning("자동 올리기: 마운트에서 바로 인코딩하지 못해 서버로 복사한 뒤 다시 합니다 (%s): %s", title, e)
+            folder_watch._HW_OK.clear()   # (읽기 실패를 그래픽 인코더 탓으로 기억하지 않게)
+            folder_watch._HW_OK.update(hw_before)
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            copy, _subs, info, _how = await self._bring_local_safe(local, [], tmp, title)
+            return (*await self._encode_burn(copy, make, out, duration, title, tmp, burn_name), (copy, info))
 
     async def _bring_local_safe(self, src_path, subs, tmp, title, kind="video"):
         """_bring_local + ffprobe. 마운트로 못 읽으면(복사 실패·크기 다름·ffprobe 실패) 그 파일만 vfs/forget 후 다시,
