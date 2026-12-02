@@ -9,6 +9,8 @@ YMPlayer에서 시작해 BookOasisAssistant(BOA)의 모듈로 있던 것을 **�
 - 파일 골라 보내기, 페이지 감시, 채널 복사, 디스코드 알림
 - MCP 서버 (Claude·디스코드 봇 등에서 상태 보기·설정 바꾸기 - BOA 때와 같은 도구 이름)
 
+화면 그림과 기능 설명은 [사용 안내](docs/guide.md)를 보세요.
+
 | 항목 | 값 |
 |---|---|
 | 기본 포트 | `5933` (BOA 5931, 3D 서재 5932) |
@@ -60,7 +62,7 @@ Plex 감시(드라이브 변경 감시 FOR PLEX)는 BOA에 그대로 남습니�
    - BOA 쪽 파일은 지우지 않습니다. 확인이 끝나면 직접 지우세요.
 4. tgup을 시작하고 화면에서 규칙·텔레그램 계정을 확인합니다.
 5. BOA `.env`에 `TGUP_URL=http://<이 서버>:5933`을 넣으면 BOA 메뉴에서 바로 열립니다. 이 `.env`에 `BOA_URL`을 넣으면 이 화면 위에 [BOA로] 링크가 생깁니다.
-6. MCP를 쓰던 클라이언트(디스코드 봇 등)는 **주소를 `http://<이 서버>:5933/mcp`로, 토큰을 이 화면 [설정] > MCP에서 만든 것으로** 바꿉니다.
+6. MCP를 쓰던 클라이언트(디스코드 봇 등 - poring 봇은 `.env`의 `PORING_TGUP_URL`·`PORING_TGUP_MCP_TOKEN`)는 **주소를 `http://<이 서버>:5933/mcp`로, 토큰을 이 화면 [설정] > MCP에서 만든 것으로** 바꿉니다.
    도구 이름(`tgup_status`, `tgup_settings`, `tgup_set_settings`, `tgup_youtube`)은 같습니다.
 
 자동 올리기 API 주소(`/api/tgup/...`)도 BOA 때와 같습니다.
@@ -89,7 +91,9 @@ app.py                  진입점 (관리 화면 + 자동 올리기)
 core/                   실행 바탕 - config(.env), auth(로그인), web(웹 서버), mcp, plex(경로 바꾸기), memtrim
 tgup/                   자동 올리기 (BOA tgup/ 그대로 - service.py가 API, plex_to_tg.py가 본체)
 web/                    화면 (index.html·script.js·style.css = BOA web/tgup, shell.js = 위쪽 바·설정)
-tools/migrate_from_boa.py
+tools/migrate_from_boa.py   BOA에서 옮기기
+tools/sync_tgup_from_ymp.py YMPlayer의 자동 올리기 코드(plex_to_tg.py·folder_watch.py)를 다시 가져오기
+docs/guide.md           사용 안내 (텔레그램 계정·규칙·알림·진행 상태, 기능 자세히)
 tests/                  python -m pytest -q tests
 ```
 
