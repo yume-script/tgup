@@ -1,0 +1,20 @@
+# /etc/systemd/system/tgup.service
+# 경로·User는 환경에 맞게 바꾼다. Plex·rclone 마운트 경로가 이 서버에서 보여야 한다 (다르면 .env의 PLEX_PATH_MAP).
+[Unit]
+Description=tgup (Telegram auto upload: Plex · rclone drive -> Telegram channels)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/tgup
+ExecStart=/opt/tgup/venv/bin/python /opt/tgup/app.py
+Restart=on-failure
+RestartSec=10
+# 올리던 조각을 정리할 시간
+TimeoutStopSec=60
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
