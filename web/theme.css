@@ -341,15 +341,16 @@ body.login-body { margin: 0; overflow: auto; min-height: 100vh; display: flex; a
 .settings-tabs button.is-on { background: rgba(var(--accent-rgb), 0.16); border-color: rgba(var(--accent-rgb), 0.5); color: var(--accent); font-weight: 600; }
 .settings-page .settings-pane { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; }
 
-/* ── tgup 화면 틀 (shell.js - 사이드 메뉴 없이 위쪽 바 하나) ── */
-.shell-bar .brand { width: auto; }
+/* ── tgup 화면 틀 (shell.js - BOA와 같은 위쪽 바 + 사이드 메뉴) ── */
 .shell-mark { display: inline-flex; align-items: center; justify-content: center; }
 .shell-mark > i { font-size: 1.55rem; color: var(--accent); }
 .shell-gap { flex: 1; }
 .shell-link { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; flex-shrink: 0; color: var(--muted); text-decoration: none; font-size: 0.9rem;
   padding: 0.3rem 0.6rem; border-radius: var(--radius); }
 .shell-link:hover { background: var(--bg-hover); color: var(--text); }
-.main.shell-main { margin-left: 0; padding-left: var(--safe-left); }
+.main .tgup-tabs { display: none !important; }   /* 탭 막대 대신 사이드 메뉴 (shell.js) */
+.nav-link[hidden] { display: none; }
+.shell-mark + .brand-name { font-size: 1rem; }
 .shell-settings h4 { margin: 1.1rem 0 0.5rem; font-size: 0.95rem; }
 .shell-settings h4:first-child { margin-top: 0; }
 .shell-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }

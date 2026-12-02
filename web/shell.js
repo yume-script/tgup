@@ -1,5 +1,5 @@
-/* web/shell.js - 화면 틀 (BOA shell.js 대신 - 사이드 메뉴 없이 위쪽 바 하나).
-   테마, 위쪽 바(이름·버전·BOA로·설정·로그아웃), 로그인이 풀리면 로그인 화면으로, 설정 창(테마·비밀번호·MCP·사용자). */
+/* web/shell.js - 화면 틀 (BOA shell.js와 같은 모양: 위쪽 바 + 왼쪽 사이드 메뉴).
+   테마, 위쪽 바(메뉴 단추·이름·버전·위치), 사이드 메뉴(화면의 탭 + BOA로·설정·계정·로그아웃), 로그인이 풀리면 로그인 화면으로, 설정 창(테마·비밀번호·MCP·사용자). */
 (function () {
   'use strict';
   var THEMES = [['dark', '어둡게'], ['light', '밝게'], ['black', '검정'], ['navy', '남색'], ['auto', '시스템 따라']];
@@ -82,27 +82,89 @@
     return { el: wrap, close: close };
   }
 
-  // ── 위쪽 바 + 본문 감싸기 ──
+  // ── 화면 틀 (BOA와 같은 모양): 위쪽 바(메뉴 단추·이름·위치) + 왼쪽 사이드 메뉴 + 본문 ──
+  // 사이드 메뉴 항목은 화면의 탭 단추(.tgup-tabs [data-tab])에서 만든다 - 누르면 그 탭 단추를 눌러 준다 (탭 막대는 숨김)
   var ver = h('span', { class: 'brand-ver' });
-  var boaLink = h('a', { class: 'shell-link', hidden: true, title: 'BookOasisAssistant 관리 화면', target: '_self' }, [icon('book-open'), ' BOA로']);
-  var bar = h('header', { class: 'topbar shell-bar' }, [
+  var crumbTab = h('b', { text: '' });
+  var top = h('header', { class: 'topbar shell-bar' }, [
+    h('button', { type: 'button', class: 'icon-btn menu-btn', title: '메뉴', 'aria-label': '메뉴',
+      onclick: function () { document.body.classList.toggle('nav-open'); } }, [icon('bars')]),
     h('a', { class: 'brand', href: './' }, [h('span', { class: 'brand-mark shell-mark' }, [icon('cloud-arrow-up'), ver]),
       h('span', { class: 'brand-name', text: '텔레그램 자동 올리기' })]),
-    h('span', { class: 'shell-gap' }),
-    boaLink,
-    h('button', { type: 'button', class: 'icon-btn', title: '설정', 'aria-label': '설정', onclick: openSettings }, [icon('gear')]),
-    h('button', { type: 'button', class: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: logout }, [icon('right-from-bracket')])]);
+    h('div', { class: 'crumbs' }, [h('span', { text: '텔레그램 자동 올리기' }), h('span', { class: 'sep', text: '›' }), crumbTab])]);
+  var tabBar = document.querySelector('.tgup-tabs');
+  var tabBtns = tabBar ? Array.prototype.slice.call(tabBar.querySelectorAll('[data-tab]')) : [];
+  function navIcon(btn) {   // 탭 단추 안의 Font Awesome 아이콘을 그대로
+    var span = h('span', { class: 'app-icon', 'aria-hidden': 'true' });
+    var ic = btn.querySelector('i');
+    span.appendChild(ic ? ic.cloneNode(true) : icon('circle'));
+    return span;
+  }
+  function openTab(tab, push) {
+    var btn = tabBtns.filter(function (b) { return b.getAttribute('data-tab') === tab; })[0];
+    if (!btn) return false;
+    btn.click();
+    if (push !== false) { try { history.replaceState(null, '', '#' + tab); } catch (e) { /* 무시 */ } }
+    document.body.classList.remove('nav-open');
+    window.scrollTo(0, 0);
+    return true;
+  }
+  var items = h('div', { class: 'nav-items' });
+  tabBtns.forEach(function (b) {
+    var tab = b.getAttribute('data-tab');
+    var link = h('a', { class: 'nav-link', href: '#' + tab, 'data-tab': tab }, [navIcon(b), h('span', { text: b.textContent.trim() })]);
+    link.addEventListener('click', function (ev) {
+      if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey) return;   // 새 탭으로 열기는 그대로
+      if (openTab(tab)) ev.preventDefault();
+    });
+    items.appendChild(link);
+  });
+  var boaLink = h('a', { class: 'nav-link', hidden: true, title: 'BookOasisAssistant 관리 화면' },
+    [h('span', { class: 'app-icon', 'aria-hidden': 'true' }, [icon('book-open')]), h('span', { text: 'BOA로' })]);
+  var who = h('div', { class: 'who' }, [h('b', { text: '' }), h('span', { text: '' })]);
+  var avatar = h('span', { class: 'avatar', text: 'A' });
+  var nav = h('nav', { id: 'nav', class: 'sidebar', 'aria-label': '메뉴' }, [
+    h('div', { class: 'nav-group' }, [h('div', { class: 'nav-head', text: '텔레그램 자동 올리기' }), items]),
+    h('div', { class: 'nav-footer' }, [
+      boaLink,
+      h('a', { class: 'nav-link', href: '#', onclick: function (ev) { ev.preventDefault(); document.body.classList.remove('nav-open'); openSettings(); } },
+        [h('span', { class: 'app-icon', 'aria-hidden': 'true' }, [icon('gear')]), h('span', { text: '설정' })]),
+      h('div', { class: 'nav-account' }, [avatar, who,
+        h('button', { type: 'button', class: 'icon-btn', title: '로그아웃', 'aria-label': '로그아웃', onclick: logout }, [icon('right-from-bracket')])])])]);
+  var scrim = h('div', { class: 'nav-scrim', onclick: function () { document.body.classList.remove('nav-open'); } });
   var page = document.querySelector('main');
-  if (page) {   // (BOA처럼 본문을 .main으로 감싼다 - 위쪽 바 높이만큼 내리고 안쪽 여백)
+  if (page) {   // (BOA처럼 본문을 .main으로 감싼다 - 위쪽 바 높이·사이드 메뉴 너비만큼 비우고 안쪽 여백)
     var wrap = h('div', { class: 'main shell-main' });
     page.parentNode.insertBefore(wrap, page);
     wrap.appendChild(page);
-    document.body.insertBefore(bar, wrap);
+    document.body.insertBefore(top, wrap);
+    document.body.insertBefore(nav, wrap);
+    document.body.insertBefore(scrim, wrap);
   }
+  document.body.classList.add('has-sidebar');
+  // 선택 표시: 탭이 바뀌면(화면 안의 다른 단추로 바뀐 경우 포함) 메뉴와 위쪽 위치도 따라간다
+  function syncActive() {
+    var on = tabBar && tabBar.querySelector('.is-on, .active');
+    var tab = on ? on.getAttribute('data-tab') : '';
+    items.querySelectorAll('.nav-link').forEach(function (a) {
+      var act = a.getAttribute('data-tab') === tab;
+      a.classList.toggle('active', act);
+      if (act) { a.setAttribute('aria-current', 'page'); crumbTab.textContent = a.textContent; } else a.removeAttribute('aria-current');
+    });
+  }
+  if (tabBar && window.MutationObserver) {
+    new MutationObserver(syncActive).observe(tabBar, { subtree: true, attributes: true, attributeFilter: ['class'] });
+  }
+  window.addEventListener('hashchange', function () {
+    var tab = decodeURIComponent((location.hash || '').slice(1));
+    if (tab) openTab(tab, false);
+  });
+  setTimeout(syncActive, 0);
   var me = null;
   api('api/info').then(function (d) {
     ver.textContent = d.version || '';
     me = d.user;
+    if (me) { who.firstChild.textContent = me.username; who.lastChild.textContent = '관리자'; avatar.textContent = (me.username || 'A').charAt(0).toUpperCase(); }
     if (d.boa_url) { boaLink.href = d.boa_url; boaLink.hidden = false; }
   }).catch(function () { /* 로그인이 풀렸으면 위에서 로그인 화면으로 */ });
 
