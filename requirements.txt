@@ -1,0 +1,15 @@
+# 텔레그램 자동 올리기 (tgup) - Python 3.9+
+# 텔레그램·Plex 연결:
+aiohttp>=3.9
+telethon>=1.45,<1.46   # 1.45(레이어 229): 지금 텔레그램이 보내는 채널 형식(0xd49f34c6)을 읽음 - 1.44 이하·1.46은 TypeNotFoundError
+# 자동 올리기 이벤트 루프를 빠르게 (리눅스·맥, 없으면 기본 루프):
+uvloop>=0.19; sys_platform != "win32"
+# 텔레그램 계정별 프록시 (SOCKS5·HTTP - 같은 채널로 두 계정이 같이 올릴 때 두 번째 계정의 경로):
+python-socks[asyncio]>=2.4
+# 텔레그램 암호화를 C로 (없으면 순수 파이썬 - 올리기가 느림):
+cryptg>=0.4; platform_machine == "x86_64" or platform_machine == "AMD64" or platform_machine == "aarch64"
+# 유튜브 규칙 (링크 -> 받아서 텔레그램 채널). 없으면 그 규칙만 못 씀:
+yt-dlp>=2025.1.15
+# 페이지 감시·찾기 (requests 필수, curl_cffi는 브라우저(크롬) TLS 지문 흉내 - 파이썬 요청을 끊는 사이트용. 없으면 requests로):
+requests>=2.28
+curl_cffi>=0.7
