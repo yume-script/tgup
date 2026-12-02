@@ -3628,7 +3628,7 @@ class Mirror:
         plan = make(enc)
         if plan is None:
             return None
-        for attempt in (1, 2, 3):
+        for attempt in (1, 2, 3, 4):
             label = ", ".join(plan[1]) + (f" · {folder_watch.ENCODER_NAMES[plan.encoder]}" if plan.encoder in folder_watch.ENCODER_NAMES else "")
             try:
                 await self._encode(src_path, plan[0], out, duration, title,
@@ -3642,7 +3642,16 @@ class Mirror:
                     return None
                 continue
             except RuntimeError as e:
-                if attempt >= 2 or plan.encoder in ("cpu", "copy"):
+                if getattr(plan, "gpu_full", False) and not self.cancelled():
+                    # 그래픽 칩에서 모두 하다 실패(그 코덱을 못 풂 등): 그래픽 칩 인코더는 그대로 두고 예전 방식으로
+                    # (화면을 CPU로 내려받아 줄인 뒤 그래픽 칩으로 인코딩) - 인코더가 고장 났다고 기억하지 않는다
+                    log.warning("자동 올리기: 그래픽 칩에서 모두 하지 못해 예전 방식으로 다시 합니다 (%s): %s", title, e)
+                    enc = {**enc, "gpu_full": False}
+                    plan = make(enc)
+                    if plan is None:
+                        return None
+                    continue
+                if attempt >= 3 or plan.encoder in ("cpu", "copy"):
                     raise
                 log.warning("자동 올리기: %s 인코더 실패 - CPU로 다시 합니다: %s", plan.encoder, e)
                 folder_watch._HW_OK[plan.encoder] = False
