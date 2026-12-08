@@ -154,7 +154,7 @@ class SafeReadTest(unittest.TestCase):
             with open(p) as f:
                 return VIDEO if f.read() in ("remote", "good") else {}
 
-        async def bring(src, subs, tmp, title):
+        async def bring(src, subs, tmp, title, *a):
             self.reads += 1
             self.log.append("read")
             dest = os.path.join(tmp, "src.mkv")
