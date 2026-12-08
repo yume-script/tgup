@@ -260,6 +260,22 @@ def _llm_shot_path(rule_id, key):
 
 
 # ---------------------------------------------------------------------------
+SPACE_MARGIN = 256 * 1024 * 1024   # 임시 폴더 자리 확인 때 더 남겨 둘 여유
+SPACE_MSG = "서버 임시 폴더에 자리가 모자랍니다"
+
+
+def space_check(tmp, need_bytes, why):
+    """임시 폴더(tmp)에 need_bytes + 여유가 비어 있지 않으면 RuntimeError (메시지에 필요한 양과 남은 양)"""
+    free = shutil.disk_usage(tmp).free
+    need = need_bytes + SPACE_MARGIN
+    if free < need:
+        raise RuntimeError(f"{SPACE_MSG} (필요 {need / 1024 ** 3:.1f}GB, 남은 자리 {free / 1024 ** 3:.1f}GB) - {why}.")
+
+
+def no_space(e):
+    return SPACE_MSG in str(e)
+
+
 # 인코딩 결과 남겨 두기 (enc_cache): 오래 걸리는 인코딩을 서버를 다시 켜도(업데이트·재시작) 처음부터 다시 하지 않게.
 # 다 만든 mp4를 data/plex_to_tg_enc/<항목>_<조건>.mp4로 (같은 디스크면 하드링크), 다 올리면 지운다. ENC_KEEP_DAYS 지나면 정리
 # ---------------------------------------------------------------------------
@@ -2774,9 +2790,10 @@ class Mirror:
             # 나누기 (각 조각이 따로 재생되게 시간으로) - 마운트의 원본을 그대로 나눠야 하면 먼저 서버로 (여러 번 읽음)
             pieces = [(local, 0, duration)]
             if os.path.getsize(local) > limit:
-                if on_mount:
-                    local, _s, _i, _h = await self._bring_local_safe(local, [], tmp, fields["name"])
-                    copied, on_mount = True, False
+                if on_mount and not plan:   # (인코딩했으면 나눌 것은 이미 임시 폴더의 결과 - 다시 복사하지 않는다)
+                    local, copied, split_note = await self._local_for_split(local, tmp, fields["name"])
+                    on_mount = not copied
+                    mount_note = split_note or mount_note
                 pieces = await self._split(local, os.path.join(tmp, stem), ext, duration, limit, fields["name"])
             caption = make_caption(rule["caption"], fields)
             sent_subs = await self._send_pieces(client, peer, pieces, name, caption, width, height, thumb, sub_files,
@@ -2947,9 +2964,10 @@ class Mirror:
             if os.path.getsize(local) > limit:
                 if duration <= 0:
                     raise RuntimeError("파일이 한도보다 큰데 길이를 몰라 나눌 수 없습니다.")
-                if on_mount:   # 마운트의 원본을 그대로 나눠야 하면 먼저 서버로 (여러 번 읽음)
-                    local, _s, _i, _h = await self._bring_local_safe(local, [], tmp, fields["name"])
-                    copied, on_mount = True, False
+                if on_mount and not plan:   # 마운트의 원본을 그대로 나눠야 하면 먼저 서버로 (여러 번 읽음, 자리가 모자라면 바로)
+                    local, copied, split_note = await self._local_for_split(local, tmp, fields["name"])
+                    on_mount = not copied
+                    mount_note = split_note or mount_note
                 pieces = await self._split(local, os.path.join(tmp, stem), ext, duration, limit, fields["name"])
             thumb = os.path.join(tmp, "thumb.jpg")
             ok, _err = await self._ffmpeg("-ss", f"{min(60.0, duration * 0.1):.1f}", "-i", local, "-frames:v", "1",
@@ -3402,14 +3420,12 @@ class Mirror:
                  "title": (x.get("tags") or {}).get("title", ""),
                  "forced": bool((x.get("disposition") or {}).get("forced"))} for x in streams]
 
-    async def _bring_local(self, src_path, subs, tmp, title):
+    async def _bring_local(self, src_path, subs, tmp, title, need=2.2, why="복사한 뒤 인코딩하려면"):
         """네트워크 드라이브(rclone mount 등)의 원본과 옆 자막 파일을 이 서버(tmp)로 복사한다.
+        need: 원본의 몇 배가 비어 있어야 하는지 (복사 + 인코딩한 것 + 나눌 때 여유 = 2.2, 나누기만 = 2.0) + 여유 조금.
         돌려주는 값: (복사한 영상 경로, [(자막 경로, 언어, 확장자)]). 자리가 모자라면 RuntimeError"""
         size = os.path.getsize(src_path)
-        free = shutil.disk_usage(tmp).free
-        if free < size * 2.2 + 512 * 1024 * 1024:   # 원본 + 인코딩한 것 + 나눌 때 여유
-            raise RuntimeError(f"서버 임시 폴더에 자리가 모자랍니다 (원본 {size / 1024 ** 3:.1f}GB, 남은 자리 {free / 1024 ** 3:.1f}GB) - "
-                               "복사한 뒤 인코딩하려면 원본의 두 배쯤 필요합니다.")
+        space_check(tmp, size * need, f"{why} 원본의 {need:g}배쯤 필요합니다")
         dest = os.path.join(tmp, "src" + os.path.splitext(src_path)[1])
         self.current = {"title": title, "phase": "서버로 복사하는 중", "done": 0, "total": size}
 
@@ -3466,19 +3482,19 @@ class Mirror:
             copy, _subs, info, _how = await self._bring_local_safe(local, [], tmp, title)
             return (*await self._encode_burn(copy, make, out, duration, title, tmp, burn_name), (copy, info))
 
-    async def _bring_local_safe(self, src_path, subs, tmp, title, kind="video"):
+    async def _bring_local_safe(self, src_path, subs, tmp, title, kind="video", need=2.2, why="복사한 뒤 인코딩하려면"):
         """_bring_local + ffprobe. 마운트로 못 읽으면(복사 실패·크기 다름·ffprobe 실패) 그 파일만 vfs/forget 후 다시,
         그래도 안 되면 원격에서 직접 받는다 (rclone copyto). 돌려주는 값: (경로, 자막들, ffprobe 결과, 메모)"""
         why = ""
         for attempt in (0, 1):
             try:
-                local, out = await self._bring_local(src_path, subs, tmp, title)
+                local, out = await self._bring_local(src_path, subs, tmp, title, need, why)
                 info = await folder_watch.probe(local)
                 if folder_watch.streams(info, kind):
                     return local, out, info, ("마운트 캐시 문제 → vfs/forget 후 정상" if attempt else "")
                 why = "영상 정보를 읽지 못함 (ffprobe)"
             except RuntimeError as e:
-                if "자리가 모자랍니다" in str(e) or self.cancelled():
+                if no_space(e) or self.cancelled():
                     raise
                 why = str(e)
             except OSError as e:
@@ -3492,6 +3508,20 @@ class Mirror:
         if not folder_watch.streams(info, kind):
             raise RuntimeError(f"원격에서 직접 받은 파일도 읽지 못했습니다 (ffprobe) - 원본 파일 확인 ({why})")
         return local, out, info, "마운트로 못 읽어 원격에서 직접 받음"
+
+    async def _local_for_split(self, src_path, tmp, title):
+        """한도보다 커서 나눠야 하는 마운트의 원본: 서버로 복사해 그것을 나눈다 (여러 번 읽으므로).
+        임시 폴더에 복사본 + 조각 자리(원본의 두 배)가 없으면 복사하지 않고 마운트에서 바로 나눈다 (조각 자리만 필요).
+        돌려주는 값: (나눌 파일, 복사했는지, 메모)"""
+        try:
+            local, _s, _i, how = await self._bring_local_safe(src_path, [], tmp, title, need=2.0, why="복사한 뒤 나누려면")
+            return local, True, how
+        except RuntimeError as e:
+            if not no_space(e) or self.cancelled():
+                raise
+            space_check(tmp, os.path.getsize(src_path), "마운트에서 바로 나누어도 조각을 둘 자리(원본 크기만큼)가")
+            log.warning("자동 올리기: 임시 폴더 자리가 모자라 복사하지 않고 마운트에서 바로 나눕니다 (%s): %s", title, e)
+            return src_path, False, "임시 폴더 자리가 모자라 마운트에서 바로 나눔"
 
     async def _remote_fetch(self, src_path, tmp, title, why=""):
         """rclone mount의 파일을 마운트를 거치지 않고 원격에서 tmp로 받는다"""
