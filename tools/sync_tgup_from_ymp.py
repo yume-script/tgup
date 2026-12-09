@@ -4,7 +4,7 @@
 
   python3 tools/sync_tgup_from_ymp.py /경로/ym_player
 
-ym_player/plex_to_tg.py, ym_player/folder_watch.py를 복사하고, YMPlayer에만 있는 것(소스 설정·텔레그램 색인·
+ym_player/plex_to_tg.py, ym_player/folder_watch.py(, 있으면 ym_player/iptv.py - TV 녹화의 M3U·편성표 읽기)를 복사하고, YMPlayer에만 있는 것(소스 설정·텔레그램 색인·
 서버의 Plex 헤더)을 tgup의 작은 대신할 것(compat, tgaccount)으로 바꾼다. 바꿀 곳을 못 찾으면 멈춘다.
 """
 import os
@@ -18,7 +18,7 @@ HEAD = ("# -*- coding: utf-8 -*-\n"
 
 def rep(s, a, b, n=1):
     if s.count(a) != n:
-        sys.exit(f"바꿀 곳을 찾지 못했습니다 ({s.count(a)}/{n}): {a[:80]!r}")
+        raise LookupError(f"바꿀 곳을 찾지 못했습니다 ({s.count(a)}/{n}): {a[:80]!r}")
     return s.replace(a, b)
 
 
@@ -26,11 +26,29 @@ def main():
     if len(sys.argv) != 2:
         sys.exit(__doc__)
     src = os.path.join(sys.argv[1], "ym_player")
-    with open(os.path.join(src, "plex_to_tg.py"), encoding="utf-8") as f:
-        p = f.read()
-    with open(os.path.join(src, "folder_watch.py"), encoding="utf-8") as f:
-        w = f.read()
+    out = os.path.join(ROOT, "tgup")
+    files = []
+    # YMPlayer 1.3.66부터 자동 올리기(plex_to_tg.py)는 tgup에만 있고 folder_watch.py도 따로 고쳐 와서, 바꿀 곳이 맞지 않으면
+    # 그 파일은 tgup 쪽이 원본이 된 것으로 보고 건너뛴다 (iptv.py는 그대로 가져옴)
+    for name, fix in (("plex_to_tg.py", ptg), ("folder_watch.py", fw)):
+        path = os.path.join(src, name)
+        if not os.path.exists(path):
+            print(f"{name}: YMPlayer에 없음 - 건너뜀 (tgup/{name}이 원본)")
+            continue
+        with open(path, encoding="utf-8") as f:
+            try:
+                files.append((name, fix(f.read())))
+            except LookupError as e:
+                print(f"{name}: 건너뜀 - {e}")
+    with open(os.path.join(src, "iptv.py"), encoding="utf-8") as f:   # (순수 함수 - 그대로)
+        files.append(("iptv.py", f.read()))
+    for name, text in files:
+        with open(os.path.join(out, name), "w", encoding="utf-8") as f:
+            f.write(HEAD.format(name=f"ym_player/{name}") + text)
+    print(", ".join(f"tgup/{n}" for n, _ in files) + "를 가져왔습니다.")
 
+
+def ptg(p):
     p = rep(p, "from . import config_store, folder_watch, telegram_src, transcode",
             "from . import compat as config_store, compat as transcode, folder_watch, tgaccount as telegram_src")
     p = rep(p, "from .server import plex_headers", "from .compat import plex_headers", 3)
@@ -44,16 +62,15 @@ def main():
             return
         try:
             show = m''')
+    return p
+
+
+def fw(w):
     w = rep(w, "from . import transcode", "from . import compat as transcode")
     # 안내 문구의 환경변수 이름은 이 프로그램 것으로 (compat이 RCLONE_PATH/RCLONE_CONFIG를 MP_…로 넘겨 준다)
     w = rep(w, "MP_RCLONE에 실행 파일 경로를", "RCLONE_PATH에 실행 파일 경로를")
     w = rep(w, "MP_RCLONE_CONFIG에 rclone.conf 경로를", "RCLONE_CONFIG에 rclone.conf 경로를")
-
-    out = os.path.join(ROOT, "tgup")
-    for name, text in (("plex_to_tg.py", p), ("folder_watch.py", w)):
-        with open(os.path.join(out, name), "w", encoding="utf-8") as f:
-            f.write(HEAD.format(name=f"ym_player/{name}") + text)
-    print("tgup/plex_to_tg.py, tgup/folder_watch.py를 가져왔습니다.")
+    return w
 
 
 if __name__ == "__main__":
