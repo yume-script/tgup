@@ -80,6 +80,7 @@
         if (name === 'youtube') renderYoutube(panes.youtube);
         if (name === 'pagewatch') renderWatch(panes.pagewatch);
         if (name === 'copy') renderCopy(panes.copy);
+        if (name === 'tv') renderTv(panes.tv);
         if (name === 'account') renderAccount(panes.account);
         try { history.replaceState(null, '', `#${name}`); } catch (e) { /* 무시 */ }
     }
@@ -181,6 +182,7 @@
     // ── 유튜브 보내기 ──
     // 유튜브 규칙(규칙 탭에서 "유튜브 링크")을 고르고 영상·재생목록 링크를 붙여 넣으면 진행 목록 끝에 들어간다 (받기·올리기는 뒤에서)
     const YT_CAPTION = '{name}\n\n📺 {uploader} · {date}\n🔗 {url}\n\n{summary}';
+    const TV_CAPTION = '{name}\n\n📺 {channel} · {date} {time}\n\n{summary}';
     const ytState = { rule: '' };
     async function renderYoutube(pane) {
         clear(pane).appendChild(loading());
@@ -219,6 +221,203 @@
             h('p', { class: 'field-hint', text: '진행 목록 끝에 들어가 차례가 되면 받고(규칙의 화질 이하) 올립니다 - 텔레그램에서 바로 재생되는 mp4로, 크면 나눠서. '
                 + 'X 게시물은 글 첫 줄이 {name}, 작성자(@아이디)가 {uploader}, 글 전체가 {summary}입니다 - 로그인해야 보이는 게시물(민감한 내용·비공개 계정)은 받지 못합니다. video.twimg.com 영상 파일 주소는 글이 없어 "X 영상 <번호>"로 올라갑니다. '
                 + '캡션 틀은 규칙에서 바꿉니다 ({name} 제목 · {uploader} 채널 · {date} · {url} · {summary} 설명). 저작권이 있는 영상은 권리자가 허락한 범위에서만 올려 주세요.' })));
+    }
+
+    // ── TV 녹화 (tgup/tvrec.py) ──
+    // IPTV(M3U) 채널을 편성표(XMLTV)를 보며 녹화 (예약·지금 녹화·매회 녹화) -> 다 녹화하면 고른 "TV 녹화" 규칙의 채널에 올림
+    const tvState = { ch: '', guide: null, timer: 0, rule: '' };
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const fmtHM = (t) => { const d = new Date(t * 1000); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
+    const fmtDay = (t) => { const d = new Date(t * 1000); return `${d.getMonth() + 1}/${d.getDate()} ${'일월화수목금토'[d.getDay()]}`; };
+    const TV_STATUS = { scheduled: '예약', recording: '녹화 중', done: '다 녹화함', failed: '실패' };
+    async function renderTv(pane, refresh = false) {
+        clearTimeout(tvState.timer);
+        if (!pane.firstChild || refresh) clear(pane).appendChild(loading());
+        let st;
+        try { st = await api('api/tgup/tv'); } catch (e) { clear(pane).append(h('p', { class: 'muted error', text: e.message })); return; }
+        const s = st.settings;
+        const rules = st.rules || [];
+        const ruleOpts = (sel, withDefault) => [
+            withDefault ? h('option', { value: '__default', text: '기본 (설정의 규칙)', selected: sel === '__default' }) : null,
+            h('option', { value: '', text: '올리지 않음 (서버에 남기기)', selected: sel === '' }),
+            ...rules.map((r) => h('option', { value: r.id, selected: r.id === sel, text: `📺 → ${r.name}${r.enabled ? '' : ' (꺼짐)'}` }))];
+        const ruleName = (id) => (id ? ((rules.find((r) => r.id === id) || {}).name || '(지운 규칙)') : '올리지 않음');
+        clear(pane);
+        if (!st.ffmpeg) pane.append(h('p', { class: 'muted error', text: '서버에 ffmpeg가 없어 녹화할 수 없습니다.' }));
+        if (!rules.length) pane.append(h('p', { class: 'muted', text: '텔레그램으로 올리려면 [규칙] 탭에서 [규칙 추가] → 종류 "TV 녹화 (녹화한 것 올리기)"를 고르고 올릴 채널을 정해 저장해 주세요. 규칙 없이 녹화한 것은 서버(data/tgup/tv/recordings)에 남습니다.' }));
+
+        // 녹화 목록
+        const recBox = h('div', { class: 'send-list tv-recs' });
+        const act = async (body, msg) => {
+            try { await post('api/tgup/tv/action', body); if (msg) toast(msg, 'success'); renderTv(pane); } catch (e) { toast(e.message, 'error', 6000); }
+        };
+        (st.recs || []).forEach((r) => {
+            const chipCls = r.status === 'recording' ? 'chip chip-rec' : r.status === 'done' ? 'chip chip-ok' : 'chip';
+            const acts = h('div', { class: 'tv-rec-acts' });
+            if (r.status === 'recording') acts.append(h('button', { class: 'btn btn-sm', on: { click: () => act({ id: r.id, action: 'stop' }, '녹화를 멈췄습니다.') } }, icon('stop'), ' 멈추기'));
+            if (r.status === 'scheduled') {
+                const sel = h('select', { class: 'select select-sm', title: '다 녹화하면 올릴 규칙' }, ruleOpts(r.rule || ''));
+                sel.addEventListener('change', () => act({ id: r.id, action: 'rule', rule: sel.value }));
+                acts.append(sel);
+            }
+            if (r.status === 'done' && !r.queued && r.file && rules.length) {
+                const sel = h('select', { class: 'select select-sm' }, rules.map((x) => h('option', { value: x.id, text: `📺 → ${x.name}` })));
+                acts.append(sel, h('button', { class: 'btn btn-sm', on: { click: () => act({ id: r.id, action: 'upload', rule: sel.value }, '진행 목록에 넣었습니다.') } }, icon('paper-plane'), ' 올리기'));
+            }
+            acts.append(h('button', { class: 'btn btn-sm', title: r.status === 'scheduled' ? '예약 취소' : '목록에서 지우기 (올리지 않은 녹화 파일도 지움)', on: { click: () => {
+                if (r.status !== 'scheduled' && !confirm(`"${r.title}"을(를) 지울까요?${r.file && !r.queued ? ' 녹화 파일도 지웁니다.' : ''}`)) return;
+                act({ id: r.id, action: 'delete' });
+            } } }, icon(r.status === 'scheduled' ? 'xmark' : 'trash')));
+            const info = [`${fmtDay(r.start)} ${fmtHM(r.start)}~${fmtHM(r.end)}`, r.ch_name,
+                r.size ? fmtB(r.size) : '', r.status === 'recording' && r.connected === false ? '연결 끊김 - 다시 붙는 중' : '',
+                r.queued ? `올리기로 넘김 → ${ruleName(r.rule)}` : (r.status === 'done' ? (r.file ? '서버에 남음' : '') : `올릴 곳: ${ruleName(r.rule)}`),
+                r.series ? '매회 녹화' : ''].filter(Boolean).join(' · ');
+            recBox.append(h('div', { class: 'send-row' }, h('span', { class: chipCls, text: TV_STATUS[r.status] || r.status }),
+                h('span', { class: 'send-name' }, h('b', { text: r.title }), h('br'), h('span', { class: 'muted', text: info }),
+                    r.error ? h('span', { class: 'muted error', text: ` · ${r.error}` }) : null), acts));
+        });
+        if (!(st.recs || []).length) recBox.append(h('p', { class: 'muted', style: { padding: '0.7rem' }, text: '녹화가 없습니다. 아래 편성표에서 프로그램을 골라 예약하세요.' }));
+
+        // 매회 녹화
+        const serBox = h('div', { class: 'send-list' });
+        (st.series || []).forEach((x) => serBox.append(h('div', { class: 'send-row', style: { cursor: 'default' } }, icon('repeat'),
+            h('span', { class: 'send-name' }, h('b', { text: x.keyword }), h('span', { class: 'muted', text: ` · ${x.ch_name} · 올릴 곳: ${ruleName(x.rule)}` })),
+            h('button', { class: 'btn btn-sm', title: '매회 녹화 지우기 (예약된 회차도 취소)', on: { click: async () => {
+                if (!confirm(`매회 녹화 "${x.keyword}"를 지울까요?`)) return;
+                try { await post('api/tgup/tv/series', { id: x.id, delete: true }); renderTv(pane); } catch (e) { toast(e.message, 'error'); }
+            } } }, icon('trash')))));
+
+        // 편성표
+        const guideBox = h('div', { class: 'tv-wrap' }, loading());
+        const recRule = h('select', { class: 'select', title: '새로 예약할 때 다 녹화하면 올릴 규칙' }, ruleOpts(tvState.rule || '__default', true));
+        recRule.addEventListener('change', () => { tvState.rule = recRule.value; });
+        const drawGuide = (g) => {
+            clear(guideBox);
+            const chans = g.channels || [];
+            if (!chans.length) {
+                guideBox.append(h('p', { class: 'muted', text: s.m3u || s.m3u_text ? '채널이 없습니다 - M3U 주소를 확인해 주세요.' : '아래 [녹화 설정]에 M3U(채널 목록) 주소를 넣어 주세요.' }));
+                return;
+            }
+            if (!chans.some((c) => c.id === tvState.ch)) tvState.ch = chans[0].id;
+            const chList = h('div', { class: 'send-list tv-chs' });
+            const progBox = h('div', { class: 'send-list tv-progs' });
+            const ruleArg = () => (recRule.value === '__default' ? undefined : recRule.value);
+            const drawProgs = () => {
+                const c = chans.find((x) => x.id === tvState.ch);
+                chList.querySelectorAll('.tv-ch').forEach((b) => b.classList.toggle('is-on', b.dataset.id === tvState.ch));
+                clear(progBox);
+                const now = Date.now() / 1000;
+                progBox.append(h('div', { class: 'send-row', style: { cursor: 'default' } },
+                    h('span', { class: 'send-name' }, h('b', { text: c.name }), c.mcast ? h('span', { class: 'muted', text: ' · 멀티캐스트' }) : null,
+                        c.alts ? h('span', { class: 'muted', text: ` · 예비 주소 ${c.alts}개` }) : null),
+                    h('button', { class: 'btn btn-sm btn-accent', title: '지금 프로그램 끝까지 (편성표가 없으면 설정의 [지금 녹화 시간])', on: { click: async () => {
+                        try { await post('api/tgup/tv/rec', { ch_id: c.id, now: true, rule: ruleArg() }); toast('녹화를 시작했습니다.', 'success'); renderTv(pane); }
+                        catch (e) { toast(e.message, 'error', 6000); }
+                    } } }, icon('circle', 'tv-dot'), ' 지금 녹화'),
+                    h('button', { class: 'btn btn-sm', title: '제목에 이 글자가 들어간 프로그램을 이 채널에서 할 때마다 녹화', on: { click: async () => {
+                        const kw = prompt('매회 녹화할 프로그램 제목 (포함할 글자)', '');
+                        if (!kw || !kw.trim()) return;
+                        try { await post('api/tgup/tv/series', { ch_id: c.id, keyword: kw.trim(), rule: ruleArg() }); toast('매회 녹화를 더했습니다.', 'success'); renderTv(pane); }
+                        catch (e) { toast(e.message, 'error', 6000); }
+                    } } }, icon('repeat'), ' 매회 녹화')));
+                if (!c.programmes.length) progBox.append(h('p', { class: 'muted', style: { padding: '0.7rem' }, text: '이 채널의 편성표가 없습니다 ([지금 녹화]는 됩니다 - 편성표 주소를 넣으면 예약도).' }));
+                let day = '';
+                c.programmes.forEach((p) => {
+                    const dd = fmtDay(p.start);
+                    if (dd !== day) { day = dd; progBox.append(h('div', { class: 'send-row', style: { cursor: 'default', fontWeight: 600 } }, dd)); }
+                    const booked = (st.recs || []).some((r) => r.ch_id === c.id && ['scheduled', 'recording'].includes(r.status)
+                        && (r.start === p.start || (r.now && r.start < p.end && r.end > p.start + 60)));   // (지금 녹화는 그 프로그램을 덮으면)
+                    const live = p.start <= now && now < p.end;
+                    progBox.append(h('div', { class: `send-row tv-prog${live ? ' is-now' : ''}`, title: p.desc || '' },
+                        h('span', { class: 'tv-time', text: `${fmtHM(p.start)}~${fmtHM(p.end)}` }),
+                        h('span', { class: 'send-name', text: p.title }),
+                        booked ? h('span', { class: 'chip chip-rec', text: '녹화' })
+                            : h('button', { class: 'btn btn-sm', title: live ? '지금 하는 프로그램 - 끝날 때까지 녹화' : '녹화 예약', on: { click: async () => {
+                                try {
+                                    await post('api/tgup/tv/rec', live ? { ch_id: c.id, now: true, title: p.title, end: p.end, rule: ruleArg() }
+                                        : { ch_id: c.id, title: p.title, start: p.start, end: p.end, desc: p.desc, rule: ruleArg() });
+                                    toast(live ? '녹화를 시작했습니다.' : '예약했습니다.', 'success'); renderTv(pane);
+                                } catch (e) { toast(e.message, 'error', 6000); }
+                            } } }, icon(live ? 'circle' : 'clock'), live ? ' 녹화' : ' 예약')));
+                });
+            };
+            chans.forEach((c) => chList.append(h('button', { type: 'button', class: 'send-row tv-ch', dataset: { id: c.id },
+                on: { click: () => { tvState.ch = c.id; drawProgs(); } } },
+                c.logo ? h('img', { src: c.logo, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : icon('tv'),
+                h('span', { class: 'send-name', text: `${c.chno ? `${c.chno} ` : ''}${c.name}` }))));
+            guideBox.append(chList, progBox);
+            drawProgs();
+            const errs = [...(g.errors || []), ...(g.epg_errors || [])];
+            if (errs.length) guideBox.append(h('p', { class: 'muted error', style: { gridColumn: '1 / -1' }, text: `불러오지 못한 주소: ${errs.join(' / ')}` }));
+        };
+        const loadGuide = async (force) => {
+            if (tvState.guide && !force) { drawGuide(tvState.guide); return; }
+            clear(guideBox).append(loading());
+            try { tvState.guide = await api(`api/tgup/tv/guide${force ? '?refresh=1' : ''}`); drawGuide(tvState.guide); }
+            catch (e) { clear(guideBox).append(h('p', { class: 'muted error', text: e.message })); }
+        };
+
+        // 설정
+        const m3uIn = h('textarea', { class: 'input', rows: '3', spellcheck: false, value: s.m3u, placeholder: 'https://…/channels.m3u\nKBS1 | udp://@239.1.1.1:1234 (이름 | 방송 주소도 됨)' });
+        const m3uText = h('textarea', { class: 'input', rows: '3', spellcheck: false, value: s.m3u_text, placeholder: '#EXTM3U\n#EXTINF:-1 tvg-id="KBS1.kr",KBS1\nrtp://@239.1.1.1:5000' });
+        const epgIn = h('textarea', { class: 'input', rows: '2', spellcheck: false, value: s.epg, placeholder: 'https://…/epg.xml.gz' });
+        const ifaceIn = h('input', { class: 'input', value: s.iface, placeholder: '비우면 기본 (예: 192.168.0.20)' });
+        const defRule = h('select', { class: 'select' }, ruleOpts(s.rule));
+        const num = (v, min, max) => h('input', { class: 'input', type: 'number', min: String(min), max: String(max), value: String(v), style: { width: '6rem' } });
+        const padB = num(s.pad_before, 0, 30), padA = num(s.pad_after, 0, 120), nowMin = num(s.now_min, 5, 720);
+        const keepIn = h('input', { type: 'checkbox', checked: !!s.keep_after_upload });
+        const saveBtn = h('button', { class: 'btn btn-accent' }, icon('check'), ' 설정 저장');
+        saveBtn.addEventListener('click', async () => {
+            saveBtn.disabled = true;
+            try {
+                await post('api/tgup/tv/settings', { m3u: m3uIn.value, m3u_text: m3uText.value, epg: epgIn.value, iface: ifaceIn.value.trim(), rule: defRule.value,
+                    pad_before: Number(padB.value), pad_after: Number(padA.value), now_min: Number(nowMin.value), keep_after_upload: keepIn.checked });
+                toast('저장했습니다.', 'success');
+                tvState.guide = null;
+                renderTv(pane, true);
+            } catch (e) { toast(e.message, 'error', 6000); } finally { saveBtn.disabled = false; }
+        });
+        const setCard = h('details', { class: 'src-card', open: !(s.m3u || s.m3u_text) },
+            h('summary', { class: 'pane-title', style: { cursor: 'pointer' } }, icon('gear'), ' 녹화 설정'),
+            field('M3U 채널 목록 주소 (한 줄에 하나)', m3uIn, 'IPTV M3U 주소, 방송 주소(http·HLS·udp:// · rtp:// 멀티캐스트), 또는 이 서버의 파일 경로. "이름 | 주소"로 이름을 붙일 수 있습니다.'),
+            field('M3U 붙여 넣기', m3uText),
+            field('편성표 (XMLTV) 주소 (한 줄에 하나)', epgIn, '채널은 tvg-id → 표시 이름 → 채널 이름 순서로 짝짓습니다. .xml.gz도 됩니다.'),
+            h('div', { class: 'row-2' }, field('멀티캐스트 받을 네트워크 카드 IP', ifaceIn, '멀티캐스트(udp:// · rtp://) 채널을 이 IP의 랜카드로 받습니다.'),
+                field('다 녹화하면 올릴 규칙 (기본)', defRule, '예약마다 따로 고를 수 있습니다.')),
+            h('div', { class: 'toolbar' }, h('span', { class: 'muted', text: '앞 여유' }), padB, h('span', { class: 'muted', text: '분 · 뒤 여유' }), padA,
+                h('span', { class: 'muted', text: '분 · 편성표 없을 때 지금 녹화' }), nowMin, h('span', { class: 'muted', text: '분' })),
+            h('label', { class: 'check' }, keepIn, ' 텔레그램에 올린 뒤에도 녹화 파일 남기기 (data/tgup/tv/rules)'),
+            h('div', { class: 'toolbar' }, saveBtn));
+
+        pane.append(
+            h('div', { class: 'src-card' }, h('h3', { class: 'pane-title' }, icon('circle-dot'), ' 녹화'), recBox,
+                (st.series || []).length ? h('h4', { text: '매회 녹화' }) : null, (st.series || []).length ? serBox : null),
+            h('div', { class: 'src-card' },
+                h('div', { class: 'toolbar' }, h('h3', { class: 'pane-title', style: { margin: 0 } }, icon('table-list'), ' 편성표'),
+                    h('span', { class: 'muted', text: '새 녹화를 올릴 곳:' }), recRule,
+                    h('button', { class: 'btn btn-sm', on: { click: () => loadGuide(true) } }, icon('rotate'), ' 새로 불러오기')),
+                guideBox,
+                h('p', { class: 'field-hint', text: '방송을 원본 그대로(-c copy) MPEG-TS로 녹화합니다. 끊기면 10초 뒤 다시 붙어 이어 녹화하고(예비 주소가 있으면 번갈아), 서버를 다시 켜도 남은 시간만큼 이어서 녹화합니다. '
+                    + '다 녹화하면 고른 TV 녹화 규칙의 진행 목록에 들어가 규칙의 화질 이하 H.264/AAC mp4로 인코딩해 올립니다. 저작권이 있는 방송은 권리자가 허락한 범위에서만 올려 주세요.' })),
+            setCard);
+        loadGuide(refresh);
+        // 녹화 중·예약이 있으면 20초마다 목록 새로 (이 탭을 보고 있을 때만)
+        if ((st.recs || []).some((r) => ['recording', 'scheduled'].includes(r.status))) {
+            tvState.timer = setTimeout(() => { if (!pane.hidden) renderTvList(pane); }, 20000);
+        }
+    }
+    // 녹화 목록만 새로 (편성표·설정 칸은 그대로 - 입력 중인 것을 지우지 않게)
+    async function renderTvList(pane) {
+        const card = pane.querySelector('.tv-recs');
+        if (!card) return;
+        const keepGuide = tvState.guide;
+        const active = document.activeElement;
+        if (active && pane.contains(active) && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName)) {
+            tvState.timer = setTimeout(() => { if (!pane.hidden) renderTvList(pane); }, 20000);
+            return;
+        }
+        tvState.guide = keepGuide;
+        renderTv(pane);
     }
 
     // ── 페이지 감시 ──
@@ -680,7 +879,7 @@
         clear(pane).appendChild(loading());
         let st;
         try { st = await api('api/tgup'); } catch (e) { clear(pane).append(h('p', { class: 'muted error', text: e.message })); return; }
-        const rules = (st.settings.rules || []).filter((r) => r.kind === 'folder' && r.media !== 'youtube');
+        const rules = (st.settings.rules || []).filter((r) => r.kind === 'folder' && r.media !== 'youtube' && r.media !== 'tv');
         clear(pane);
         if (!rules.length) {
             pane.append(h('p', { class: 'muted', text: '폴더(rclone 드라이브) 규칙이 없습니다. [규칙] 탭에서 rclone 드라이브 · 폴더(또는 음악) 규칙을 먼저 만들어 주세요.' }));
@@ -870,10 +1069,12 @@
             const enabledIn = h('input', { type: 'checkbox', checked: r.enabled !== false });
             const isMusic = r.media === 'music';
             const isYt = r.media === 'youtube';
+            const isTv = r.media === 'tv';
             const kindSel = h('select', { class: 'select' }, opt('plex', 'Plex 라이브러리', r.kind !== 'folder' && !!opts.plex.length),
-                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isMusic && !isYt) || (!opts.plex.length && !isMusic && !isYt && r.kind !== 'folder')),
+                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isMusic && !isYt && !isTv) || (!opts.plex.length && !isMusic && !isYt && !isTv && r.kind !== 'folder')),
                 opt('music', '음악 (rclone 드라이브 · 폴더)', isMusic),
-                opt('youtube', '유튜브·X 링크', isYt));
+                opt('youtube', '유튜브·X 링크', isYt),
+                opt('tv', 'TV 녹화 (녹화한 것 올리기)', isTv));
             // 음악 규칙: 처음 켤 때 폴더에 이미 있는 곡도 올릴지
             const existIn = h('input', { type: 'checkbox', checked: !!r.upload_existing });
             const folderIn = h('input', { class: 'input', placeholder: '/mnt/gdrive/영화 또는 gdrive:영화', value: r.folder || '' });
@@ -979,16 +1180,20 @@
             const ytNote = h('p', { class: 'muted', text: '[유튜브·X 보내기] 탭에 넣은 유튜브 영상·재생목록과 X 게시물 영상 링크를 yt-dlp로 받아 이 채널에 올립니다 '
                 + '(아래 화질 이하의 mp4 우선, 한국어 자막이 있으면 같이). 다 올리면 받은 파일은 지웁니다.'
                 + (data.ytdlp ? '' : ' ⚠ 서버에 yt-dlp가 없습니다 - 설치 폴더에서 venv/bin/pip install yt-dlp') });
+            const tvNote = h('p', { class: 'muted', text: '[TV 녹화] 탭에서 이 규칙을 골라 녹화(예약·지금 녹화·매회 녹화)한 방송을 다 녹화하면 이 채널에 올립니다 '
+                + '(아래 화질 이하의 텔레그램에서 바로 재생되는 H.264/AAC mp4로 인코딩, 크면 나눠서). 다 올리면 녹화 파일은 지웁니다 (TV 녹화 설정에서 남기기).' });
             const existRow = h('label', { class: 'check' }, existIn, ' 처음 켤 때 폴더에 이미 있는 곡도 올리기 (끄면 켠 뒤 새로 생긴 곡만)');
             const videoOnly = [];
             const syncKind = () => {
                 const music = kindSel.value === 'music';
-                const yt = kindSel.value === 'youtube';
+                const tv = kindSel.value === 'tv';
+                const yt = kindSel.value === 'youtube' || tv;   // (TV 녹화도 유튜브처럼 폴더를 고르지 않고 자막을 기다리지 않음)
                 const folder = kindSel.value === 'folder' || music;
+                tvNote.classList.toggle('hidden', !tv);
                 videoOnly.forEach((el) => el.classList.toggle('hidden', music));
                 relayField.classList.toggle('hidden', music);
                 musicNote.classList.toggle('hidden', !music);
-                ytNote.classList.toggle('hidden', !yt);
+                ytNote.classList.toggle('hidden', !yt || tv);
                 modeRow.classList.toggle('hidden', music || yt);   // (유튜브는 자막을 기다리지 않음 - 받은 한국어 자막 입히기만)
                 syncMode();
                 test.classList.toggle('hidden', yt);
@@ -996,10 +1201,11 @@
                 cloudRow.classList.toggle('hidden', music || yt);   // (Plex·폴더 영상 규칙만)
                 plexField.classList.toggle('hidden', folder || yt);
                 folderField.classList.toggle('hidden', !folder);
-                capHint.textContent = yt ? '{name} 영상 제목(X는 글 첫 줄) · {uploader} 유튜브 채널(X는 작성자) · {date} 올린 날 · {url} 주소 · {summary} 설명'
+                capHint.textContent = tv ? '{name} 프로그램 제목 · {channel} 채널 · {date} 방송 날 · {time} 시작 시각 · {summary} 설명 (편성표)'
+                    : yt ? '{name} 영상 제목(X는 글 첫 줄) · {uploader} 유튜브 채널(X는 작성자) · {date} 올린 날 · {url} 주소 · {summary} 설명'
                     : '{name} 제목(영화 "제목 (연도)", 에피소드 "작품 S01E02 - 제목") · {summary} 줄거리 · {title} {year} {show} {season} {episode} {code} {genres} {tags}(#장르) {library} {filename}';
-                if (yt && (!capIn.value.trim() || capIn.value === '{name}\n\n{summary}')) capIn.value = YT_CAPTION;
-                if (!yt && capIn.value === YT_CAPTION) capIn.value = '{name}\n\n{summary}';
+                const wantCap = tv ? TV_CAPTION : yt ? YT_CAPTION : '{name}\n\n{summary}';
+                if (!capIn.value.trim() || [YT_CAPTION, TV_CAPTION, '{name}\n\n{summary}'].includes(capIn.value)) capIn.value = wantCap;
                 encText.textContent = folder || yt ? '보다 높은 영상은 용량과 상관없이 줄여서, 텔레그램에서 바로 재생되는 H.264/AAC mp4로 올림 (이미 그 모양이면 그대로)'
                     : '보다 높은 영상은 용량과 상관없이 줄여서 H.264 mp4로 다시 인코딩해 올림';
                 burnText.textContent = folder || yt ? ' 자막 파일(SRT 등)이나 파일 안의 자막을 화면에 입혀 인코딩 (텔레그램 앱에서도 자막이 보임)'
@@ -1024,12 +1230,12 @@
                 h('label', { class: 'check' }, modeWait, ' 자막 기다리기'),
                 waitBox);
             const syncMode = () => {
-                const yt = kindSel.value === 'youtube';
+                const yt = kindSel.value === 'youtube' || kindSel.value === 'tv';
                 waitBox.classList.toggle('hidden', !modeWait.checked);
                 directBox.classList.toggle('hidden', yt || kindSel.value === 'music' || !modeNow.checked);
                 // 자막 입히기 체크박스: 유튜브는 자막 칸 아래, 바로 올리기는 그 설명 아래, 자막 기다리기는 대기 칸 안
                 if (yt) modeRow.after(burnRow); else if (modeNow.checked) directBox.prepend(burnRow); else waitBox.lastChild.append(burnRow);
-                burnRow.classList.toggle('hidden', kindSel.value === 'music');
+                burnRow.classList.toggle('hidden', kindSel.value === 'music' || kindSel.value === 'tv');
             };
             modeNow.addEventListener('change', syncMode);
             modeWait.addEventListener('change', syncMode);
@@ -1039,7 +1245,7 @@
             const card = h('div', { class: 'mirror-rule' },
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, enabledIn, ' 켜기'), kindSel),
                 h('div', { class: 'row-2 mirror-pick' }, plexField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
-                musicNote, ytNote, existRow, heightRow, cloudRow,
+                musicNote, ytNote, tvNote, existRow, heightRow, cloudRow,
                 altField, relayField,
                 modeRow, capRow,
                 h('div', { class: 'toolbar' }, test, del));

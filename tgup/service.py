@@ -20,6 +20,13 @@
   POST /api/tgup/notify       {action: save|test, webhook, bot_token, channel_id, ok, fail, skip} 디스코드 알림
   POST /api/tgup/account      {action: save_api|send_code|sign_in|logout|add|remove|rename|proxy, account, api_id, api_hash, phone, code,
                               password, name} - 텔레그램 계정은 여러 개 (API ID/Hash는 같이 씀)
+  TV 녹화 (tgup/tvrec.py):
+  GET  /api/tgup/tv           녹화 설정 + 녹화·매회 녹화 목록 + TV 녹화 규칙
+  GET  /api/tgup/tv/guide?refresh=1  채널 목록 + 채널마다 편성 (지금 것부터)
+  POST /api/tgup/tv/settings  {m3u, m3u_text, epg, iface, rule, pad_before, pad_after, now_min, keep_after_upload}
+  POST /api/tgup/tv/rec       {ch_id, title, start, end, desc, rule, now} 예약 / 지금 녹화 (now면 start·end는 비워도 됨)
+  POST /api/tgup/tv/action    {id, action: stop|delete|upload|rule, rule}
+  POST /api/tgup/tv/series    {ch_id, keyword, rule} 매회 녹화 / {id, delete: true} 지우기
 """
 import asyncio
 import logging
@@ -27,7 +34,7 @@ import os
 import threading
 import time
 
-from . import chcopy, compat, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, tgaccount, youtube
+from . import chcopy, compat, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, tgaccount, tvrec, youtube
 
 log = logging.getLogger("tgup")
 CALL_TIMEOUT = 120
@@ -110,15 +117,24 @@ class _Runner:
         self.copier = chcopy.Copier(tg_for)   # 다른 채널 영상 복사 (한 번만)
         self._copy_task = asyncio.ensure_future(self.copier.loop())
         self._watch_task = asyncio.ensure_future(pagegrab.watch_loop(self.mirror))   # 페이지 감시 (주기마다 새 X 영상)
+        self.tv_guide = tvrec.Guide(lambda: self.http)   # TV 녹화 (편성표 보며 녹화 -> TV 녹화 규칙으로 올리기)
+        self.tv = tvrec.Recorder(self.tv_guide, enqueue=lambda rule, key, title: self.mirror.add_tv(rule, key, title))
+        self._tv_task = asyncio.ensure_future(self.tv.loop())
 
     async def _teardown(self):
-        for task in (self._task, getattr(self, "_notify_task", None), getattr(self, "_copy_task", None), getattr(self, "_watch_task", None)):
+        for task in (self._task, getattr(self, "_notify_task", None), getattr(self, "_copy_task", None), getattr(self, "_watch_task", None),
+                     getattr(self, "_tv_task", None)):
             if task:
                 task.cancel()
                 try:
                     await task
                 except BaseException:  # noqa: BLE001 - 끝내는 중
                     pass
+        if getattr(self, "tv", None):
+            try:
+                await self.tv.close()   # 녹화 중인 ffmpeg 멈춤 (다시 켜면 남은 시간만큼 이어서)
+            except Exception:  # noqa: BLE001
+                pass
         for acc in list(self.accounts.values()):
             try:
                 await acc.close()
@@ -264,6 +280,10 @@ def api_get(path, query):
         return RUNNER.call(_folders(query.get("path", "").strip()), 60)
     if path == "/api/tgup/files":
         return RUNNER.call(_files(query.get("rule", ""), query.get("sub", "")), 120)
+    if path == "/api/tgup/tv":
+        return _tv_state()
+    if path == "/api/tgup/tv/guide":
+        return RUNNER.call(_tv_guide(query.get("refresh") in ("1", "true")), 300)
     if path == "/api/tgup/shot":
         shot = RUNNER.mirror.shot_file(query.get("rule", ""), query.get("key", ""))
         if not shot:
@@ -309,7 +329,7 @@ async def _folders(path):
 async def _files(rule_id, sub):
     """파일 골라 보내기: 규칙 폴더 아래 sub 폴더의 하위 폴더와 (규칙이 올리는 종류의) 파일. sent = 이 규칙으로 올린 적 있음"""
     rule = next((r for r in plex_to_tg.load_settings()["rules"] if r["id"] == rule_id), None)
-    if not rule or rule["kind"] != "folder" or rule.get("media") == "youtube":
+    if not rule or rule["kind"] != "folder" or rule.get("media") in ("youtube", "tv"):
         raise ApiError(400, "폴더(rclone 드라이브) 규칙을 골라 주세요.")
     raw, sub = sub, plex_to_tg.clean_key(sub) if sub.strip("/ ") else ""
     if raw.strip("/ ") and not sub:
@@ -358,7 +378,7 @@ async def _dir_keys(rule_id, dirs, again=False):
     """[파일 골라 보내기] 고른 폴더들 -> 그 안(하위 폴더까지)의 올릴 파일 key들 (이름순).
     again이 아니면 이 규칙으로 이미 올린 파일은 뺀다"""
     rule = next((r for r in plex_to_tg.load_settings()["rules"] if r["id"] == rule_id), None)
-    if not rule or rule["kind"] != "folder" or rule.get("media") == "youtube":
+    if not rule or rule["kind"] != "folder" or rule.get("media") in ("youtube", "tv"):
         raise ApiError(400, "폴더(rclone 드라이브) 규칙을 골라 주세요.")
     folder, exts = rule["folder"], plex_to_tg.rule_exts(rule)
     done = set() if again else set((plex_to_tg.load_state()["rules"].get(rule_id) or {}).get("done") or [])
@@ -516,6 +536,8 @@ def api_post(path, body):
             return {"success": True, "title": RUNNER.run(fns[action], rule, key)}
         except ValueError as e:
             raise ApiError(400, str(e))
+    if path.startswith("/api/tgup/tv/"):
+        return _tv_post(path, body or {})
     if path == "/api/tgup/account":
         return _account(body)
     if path == "/api/tgup/copy":
@@ -637,3 +659,113 @@ def _account(body):
     except Exception as e:  # noqa: BLE001 - 텔레그램 쪽 오류 (번호 형식, 너무 잦은 요청 등)
         raise ApiError(400, f"텔레그램: {e}")
     raise ApiError(400, "action은 save_api, send_code, sign_in, logout, add, remove, rename 중 하나입니다.")
+
+
+# ---------------------------------------------------------------------------
+# TV 녹화 (tgup/tvrec.py)
+# ---------------------------------------------------------------------------
+def _tv_rules_public():
+    return [{"id": r["id"], "name": r.get("channel_title") or r["channel"] or r["id"], "enabled": r.get("enabled", True)}
+            for r in tvrec.tv_rules()]
+
+
+def _tv_state():
+    tv = RUNNER.tv
+    g = RUNNER.tv_guide
+    return {"success": True, "settings": tvrec.load_settings(), "recs": RUNNER.run(tv.listing),
+            "series": RUNNER.run(lambda: (tv.ensure(), list(tv.series))[1]), "rules": _tv_rules_public(),
+            "ffmpeg": compat.available(), "errors": g.errors, "epg_errors": g.epg_errors}
+
+
+async def _tv_guide(refresh=False):
+    g = RUNNER.tv_guide
+    chans = await g.load_channels(refresh)
+    await g.load_epg(refresh)
+    now = time.time()
+    out = []
+    for c in chans:
+        progs = [p for p in g.programmes(c) if (p[1] or p[0] + 3600) > now][:60]
+        out.append({**tvrec.public_channel(c), "programmes": [
+            {"start": p[0], "end": p[1] or p[0] + 3600, "title": p[2], "desc": p[3] if len(p) > 3 else ""} for p in progs]})
+    return {"success": True, "channels": out, "errors": g.errors, "epg_errors": g.epg_errors}
+
+
+async def _tv_rec(body):
+    g, tv = RUNNER.tv_guide, RUNNER.tv
+    await g.load_channels()
+    ch = g.find(str(body.get("ch_id") or ""))
+    if not ch:
+        raise ValueError("채널을 찾지 못했습니다 (채널 목록을 새로 불러 주세요).")
+    rule = body.get("rule")
+    rule = None if rule is None else str(rule)
+    if rule and rule not in {r["id"] for r in tvrec.tv_rules()}:
+        raise ValueError("TV 녹화 규칙을 다시 골라 주세요.")
+    now = int(time.time())
+    if body.get("now"):   # 지금 녹화: 지금 프로그램 끝까지 (편성표가 없으면 설정의 [지금 녹화 시간])
+        await g.load_epg()
+        cur = next((p for p in g.programmes(ch) if p[0] <= now < (p[1] or p[0] + 3600)), None)
+        mins = tvrec.load_settings()["now_min"]
+        end = int(body.get("end") or 0) or ((cur[1] or cur[0] + 3600) if cur else now + mins * 60)
+        end = max(end, now + 60)
+        title = str(body.get("title") or (cur[2] if cur else ch.get("name", "")))
+        desc = cur[3] if cur and len(cur) > 3 else ""
+        return tv.add(ch, title, now, min(end, now + tvrec.MAX_HOURS * 3600), desc, rule=rule, now=True)
+    try:
+        start, end = int(body.get("start")), int(body.get("end"))
+    except (TypeError, ValueError):
+        raise ValueError("시작·끝 시각이 필요합니다.")
+    return tv.add(ch, body.get("title") or "", start, end, body.get("desc") or "", rule=rule)
+
+
+async def _tv_series(body):
+    g, tv = RUNNER.tv_guide, RUNNER.tv
+    await g.load_channels()
+    ch = g.find(str(body.get("ch_id") or ""))
+    if not ch:
+        raise ValueError("채널을 찾지 못했습니다 (채널 목록을 새로 불러 주세요).")
+    rule = body.get("rule")
+    rule = None if rule is None else str(rule)
+    if rule and rule not in {r["id"] for r in tvrec.tv_rules()}:
+        raise ValueError("TV 녹화 규칙을 다시 골라 주세요.")
+    s = tv.add_series(ch, body.get("keyword"), rule)
+    await tv.scan_series()
+    return s
+
+
+def _tv_post(path, body):
+    tv = RUNNER.tv
+    try:
+        if path == "/api/tgup/tv/settings":
+            data = compat.load()
+            data["tv"] = tvrec.clean_settings(body, {r["id"] for r in tvrec.tv_rules()})
+            compat.save(data)
+            return _tv_state()
+        if path == "/api/tgup/tv/rec":
+            rec = RUNNER.call(_tv_rec(body), 120)
+            RUNNER.call(tv.tick(), 60)   # 지금 녹화면 바로 시작
+            return {"success": True, "rec": tv.public(rec)}
+        if path == "/api/tgup/tv/action":
+            rid, act = str(body.get("id") or ""), str(body.get("action") or "")
+            if act == "stop":
+                RUNNER.call(tv.stop(rid), 120)
+            elif act == "delete":
+                RUNNER.call(tv.remove(rid), 60)
+            elif act == "upload":
+                RUNNER.call(tv.upload(rid, str(body.get("rule") or "")), 120)
+            elif act == "rule":
+                rule = str(body.get("rule") or "")
+                if rule and rule not in {r["id"] for r in tvrec.tv_rules()}:
+                    raise ValueError("TV 녹화 규칙을 다시 골라 주세요.")
+                RUNNER.run(tv.set_rule, rid, rule)
+            else:
+                raise ValueError("action은 stop, delete, upload, rule 중 하나입니다.")
+            return _tv_state()
+        if path == "/api/tgup/tv/series":
+            if body.get("delete"):
+                RUNNER.run(tv.remove_series, str(body.get("id") or ""))
+            else:
+                RUNNER.call(_tv_series(body), 300)
+            return _tv_state()
+    except ValueError as e:
+        raise ApiError(400, str(e))
+    raise ApiError(404, "없는 주소입니다.")

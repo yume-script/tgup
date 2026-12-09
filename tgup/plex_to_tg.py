@@ -83,7 +83,7 @@ import urllib.parse
 
 from aiohttp import ClientTimeout
 
-from . import compat as config_store, compat as transcode, fastupload, folder_watch, hardsub_llm, mountfix, music, throttle, tgaccount as telegram_src, youtube
+from . import compat as config_store, compat as transcode, fastupload, folder_watch, hardsub_llm, mountfix, music, throttle, tgaccount as telegram_src, tvrec, youtube
 from core import memtrim  # noqa: E402 - 큰 작업 뒤 쓰고 난 메모리를 OS에
 
 # ── 드라이브에서 바로 재생되는 영상 (규칙의 skip_cloud) ──
@@ -139,6 +139,7 @@ AUTO_TMDB_MAX = 40          # 한 번에 찾는 작품 수
 AUTO_TMDB_MISS = 7 * 86400  # 못 찾은 작품은 이만큼 뒤에 다시 (화면의 작품 정보와 같게)
 SCAN_SIZE = 50
 DEFAULT_CAPTION = "{name}\n\n{summary}"
+TV_CAPTION = "{name}\n\n📺 {channel} · {date} {time}\n\n{summary}"   # TV 녹화 규칙 (tgup/tvrec.py fields)
 DEFAULT_WAIT_MIN = 720   # 새 규칙의 자막 기다리기 기본값(분) (자막을 영상에 입힌 하드섭은 자동으로 알 수 없어서 끝없이 기다리지 않게)
 DEFAULT_EXCLUDE = ["S101", "S201"]   # 파일 이름·제목에 이 정규식이 맞으면 올리지 않는다 (설정에서 바꿈)
 MAX_EXCLUDE = 30
@@ -412,12 +413,14 @@ def clean_settings(raw):
                 # 보면 되니 인코딩·업로드를 아낀다 (그 밖의 영상만 인코딩해 올림). 파일 골라 보내기는 이 설정과 상관없이 올림
                 "skip_cloud": bool(r.get("skip_cloud", False)),
                 # 폴더 규칙 (rclone 드라이브 등): kind "folder", folder = 절대 경로 또는 rclone "원격:경로"
-                "kind": "folder" if r.get("kind") in ("folder", "music", "youtube") else "plex",
+                "kind": "folder" if r.get("kind") in ("folder", "music", "youtube", "tv") else "plex",
                 "folder": str(r.get("folder") or "").strip()[:500],
                 # 음악 규칙 (폴더 규칙의 한 가지): media "music" - mp3·flac 등을 태그 캡션·오디오로 (tgup/music.py)
                 # 유튜브 규칙 (폴더 규칙의 한 가지): media "youtube" - 링크를 주면 yt-dlp로 받아 올린다 (tgup/youtube.py)
+                # TV 녹화 규칙 (폴더 규칙의 한 가지): media "tv" - [TV 녹화] 탭에서 다 녹화한 것을 올린다 (tgup/tvrec.py)
                 "media": ("music" if r.get("kind") == "music" or r.get("media") == "music" else
-                          "youtube" if r.get("kind") == "youtube" or r.get("media") == "youtube" else "video"),
+                          "youtube" if r.get("kind") == "youtube" or r.get("media") == "youtube" else
+                          "tv" if r.get("kind") == "tv" or r.get("media") == "tv" else "video"),
                 # 음악 규칙: 처음 켤 때 폴더에 이미 있는 곡도 올릴지 (영상 규칙은 늘 새로 생긴 것만)
                 "upload_existing": bool(r.get("upload_existing", False)),
                 # height보다 높은 영상은 용량과 상관없이 height로 줄여 올린다 (0이면 줄이지 않음) - Plex·폴더 규칙 모두
@@ -441,6 +444,11 @@ def clean_settings(raw):
             rule["wait_subs"], rule["burn_subs"] = False, False
         if rule["media"] != "video":   # (드라이브 바로 재생 제외는 Plex·폴더 영상 규칙만)
             rule["skip_cloud"] = False
+        if rule["media"] == "tv":   # 폴더는 이 서버 안 (다 녹화한 파일이 올리기를 기다리는 곳), 자막은 기다리지 않음
+            rule["folder"] = tvrec.rule_folder(rule["id"])
+            rule["wait_subs"], rule["upload_existing"], rule["burn_subs"] = False, False, False
+            if rule["caption"] == DEFAULT_CAPTION:
+                rule["caption"] = TV_CAPTION
         if rule["media"] == "youtube":   # 폴더는 이 서버 안 (받은 파일을 잠깐 두는 곳), 자막은 기다리지 않음
             rule["folder"] = youtube.rule_folder(rule["id"])
             rule["wait_subs"], rule["upload_existing"] = False, False
@@ -449,7 +457,7 @@ def clean_settings(raw):
         if rule["kind"] == "folder":
             rule["folder"] = folder_watch.clean_folder(rule["folder"])
             rule["plex"], rule["section"] = "", ""
-            rule["section_title"] = ("유튜브" if rule["media"] == "youtube" else
+            rule["section_title"] = ("유튜브" if rule["media"] == "youtube" else "TV 녹화" if rule["media"] == "tv" else
                                      rule["folder"].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1] or rule["folder"])
             if not (rule["tg"] and re.fullmatch(r"-?\d+", rule["channel"])):
                 raise ValueError("규칙마다 텔레그램 채널을 골라 주세요.")
@@ -1264,7 +1272,7 @@ class Mirror:
         # 1) 바깥(폴더·Plex)에서 목록부터 받는다 - 받는 동안 올리는 줄이 상태 파일을 고칠 수 있어서, 상태는 다 받은 뒤에 한 번에 읽고 쓴다
         got = {}
         for rule in st["rules"]:
-            if not rule["enabled"] or rule.get("media") == "youtube":   # 유튜브 규칙은 링크를 받을 때만 (폴더를 보지 않음)
+            if not rule["enabled"] or rule.get("media") in ("youtube", "tv"):   # 유튜브·TV 녹화 규칙은 넣어 줄 때만 (폴더를 보지 않음)
                 continue
             try:
                 got[rule["id"]] = (await folder_watch.scan(rule["folder"], rule_exts(rule)) if rule["kind"] == "folder"
@@ -1467,7 +1475,7 @@ class Mirror:
         """[파일 골라 보내기] 폴더 규칙의 파일들을 직접 골라 진행 목록 끝에 넣는다 (제외 정규식·자막 기다리기는 건너뜀 - 고른 것이니).
         again: 이 채널에 이미 올린 파일(같은 파일·파일 이름·회차)도 다시 올린다. 돌려주는 값: 넣은 수"""
         rule = next((r for r in load_settings()["rules"] if r["id"] == rule_id), None)
-        if not rule or rule["kind"] != "folder" or rule.get("media") == "youtube":
+        if not rule or rule["kind"] != "folder" or rule.get("media") in ("youtube", "tv"):
             raise ValueError("폴더(rclone 드라이브) 규칙을 골라 주세요.")
         exts = rule_exts(rule)
         queued = {(j["rule"], j["key"]) for j in self.queue}
@@ -2528,7 +2536,7 @@ class Mirror:
         if self._poster_task and not self._poster_task.done():
             return self.poster_job
         chans = sorted({(r["tg"], int(r["channel"])) for r in load_settings()["rules"]
-                        if r["kind"] == "folder" and r.get("media") not in ("music", "youtube") and rule_id in (None, r["id"])})
+                        if r["kind"] == "folder" and r.get("media") not in ("music", "youtube", "tv") and rule_id in (None, r["id"])})
         if not chans:
             raise ValueError("rclone(폴더) 규칙이 없습니다.")
         self.poster_job = {"running": True, "done": 0, "total": 0, "found": 0, "missing": 0, "error": ""}
@@ -2624,6 +2632,8 @@ class Mirror:
     async def upload(self, rule, key, max_gb, test=False):
         if rule.get("kind") == "folder" and rule.get("media") == "youtube":
             return await self.upload_youtube(rule, key, max_gb, test)
+        if rule.get("kind") == "folder" and rule.get("media") == "tv":
+            return await self.upload_tv(rule, key, max_gb, test)
         if rule.get("kind") == "folder" and rule.get("media") == "music":
             return await self.upload_music(rule, key, max_gb, test)
         if rule.get("kind") == "folder":
@@ -3053,6 +3063,29 @@ class Mirror:
             self._job["title"] = f["name"]   # 진행 목록·기록에 영상 제목으로
         note = await self.upload_file({**rule, "wait_subs": False}, os.path.basename(path), max_gb, test, extra_fields=f)
         youtube.cleanup(folder, key, path)   # 다 올렸거나 중복이라 건너뜀 - 받은 것은 지운다 (실패면 위에서 예외로 남겨 둠)
+        return note
+
+    def add_tv(self, rule_id, key, title):
+        """TV 녹화(tgup/tvrec.py)가 다 녹화한 파일을 진행 목록 끝에 넣는다 (규칙 폴더에 옮겨 둔 뒤)"""
+        if any(j["rule"] == rule_id and j["key"] == key for j in self.queue):
+            return 0
+        self.queue.append({"rule": rule_id, "key": key, "title": title or key, "manual": True})
+        self._queue_changed()
+        self.wake()
+        return 1
+
+    async def upload_tv(self, rule, key, max_gb, test=False):
+        """TV 녹화 규칙의 녹화 하나: 녹화 정보(제목·채널·방송 시각·설명)로 캡션을 만들어 폴더 규칙과 같은 과정(H.264/AAC mp4 인코딩·나누기)으로
+        올린 뒤, 녹화 파일은 지운다 (TV 녹화 설정의 [올린 뒤 남기기]면 남김). 실패면 남겨 두어 다시 시도한다"""
+        folder = rule["folder"]
+        if not os.path.exists(os.path.join(folder, key)):
+            raise RuntimeError("녹화 파일이 없습니다 (지워졌을 수 있음).")
+        f = tvrec.fields(tvrec.load_meta(folder, key), key)
+        if self._job is not None and f["name"]:
+            self._job["title"] = f["name"]
+        note = await self.upload_file({**rule, "wait_subs": False}, key, max_gb, test, extra_fields=f)
+        if not test and not tvrec.load_settings()["keep_after_upload"]:
+            tvrec.cleanup(folder, key)
         return note
 
     async def upload_music(self, rule, key, max_gb, test=False):
