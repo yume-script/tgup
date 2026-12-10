@@ -4,10 +4,11 @@
 
   python3 tools/sync_tgup_from_ymp.py /경로/ym_player
 
-ym_player/plex_to_tg.py, ym_player/folder_watch.py(, 있으면 ym_player/iptv.py - TV 녹화의 M3U·편성표 읽기)를 복사하고, YMPlayer에만 있는 것(소스 설정·텔레그램 색인·
+ym_player/plex_to_tg.py, ym_player/folder_watch.py(, ym_player/iptv.py · cronexpr.py · _vendor/epg2xml - TV 녹화의 M3U·편성표 읽기와 내장 EPG)를 복사하고, YMPlayer에만 있는 것(소스 설정·텔레그램 색인·
 서버의 Plex 헤더)을 tgup의 작은 대신할 것(compat, tgaccount)으로 바꾼다. 바꿀 곳을 못 찾으면 멈춘다.
 """
 import os
+import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,12 +41,17 @@ def main():
                 files.append((name, fix(f.read())))
             except LookupError as e:
                 print(f"{name}: 건너뜀 - {e}")
-    with open(os.path.join(src, "iptv.py"), encoding="utf-8") as f:   # (순수 함수 - 그대로)
-        files.append(("iptv.py", f.read()))
+    for name in ("iptv.py", "cronexpr.py"):   # (순수 함수 - 그대로)
+        with open(os.path.join(src, name), encoding="utf-8") as f:
+            files.append((name, f.read()))
     for name, text in files:
         with open(os.path.join(out, name), "w", encoding="utf-8") as f:
             f.write(HEAD.format(name=f"ym_player/{name}") + text)
-    print(", ".join(f"tgup/{n}" for n, _ in files) + "를 가져왔습니다.")
+    # 내장 EPG의 epg2xml (고치지 않은 외부 코드 - 폴더째). tgup/epgmaker.py는 tgup에 맞게 고친 것이라 가져오지 않음
+    vend = os.path.join(out, "_vendor", "epg2xml")
+    shutil.rmtree(vend, ignore_errors=True)
+    shutil.copytree(os.path.join(src, "_vendor", "epg2xml"), vend, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    print(", ".join(f"tgup/{n}" for n, _ in files) + ", tgup/_vendor/epg2xml를 가져왔습니다.")
 
 
 def ptg(p):
