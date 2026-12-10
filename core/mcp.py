@@ -146,9 +146,7 @@ def tgup_set_settings(settings=None, rules=None, add_rules=None):
         clean = plex_to_tg.clean_settings(st)
     except ValueError as e:
         raise ToolError(str(e))
-    data = compat.load()
-    data["plex_to_tg"] = clean
-    compat.save(data)
+    compat.update(lambda data: data.__setitem__("plex_to_tg", clean))
     runner = tgup_service.RUNNER
     if runner.loop and runner.mirror:
         runner.run(runner.mirror.wake)

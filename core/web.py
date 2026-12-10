@@ -15,10 +15,12 @@
 인증: 로그인 화면 + 서명한 세션 쿠키 (core/auth.py). 로그인 안 했으면 화면은 /login으로, API는 401.
 POST는 Content-Type: application/json만 받는다 → 다른 사이트의 폼 전송(CSRF)으로는 부를 수 없다.
 """
+import ipaddress
 import json
 import logging
 import mimetypes
 import os
+import re
 import time
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -43,9 +45,55 @@ def boa_url():
     return (config.env("BOA_URL") or "").strip().rstrip("/")
 
 
+def _ip_list(text):
+    out = []
+    for part in re.split(r"[\s,;]+", str(text or "")):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            out.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            log.warning("TRUSTED_PROXIES의 '%s'은(는) IP/대역이 아니라서 뺍니다", part)
+    return out
+
+
+def trusted_proxies():
+    """X-Forwarded-For를 믿을 리버스 프록시 (.env TRUSTED_PROXIES, 쉼표로 여럿·대역 가능). 기본은 이 컴퓨터(127.0.0.1, ::1)"""
+    raw = config.env("TRUSTED_PROXIES", None)
+    return _ip_list("127.0.0.1,::1" if raw is None else raw)
+
+
+def _in(ip, nets):
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    if getattr(addr, "ipv4_mapped", None):
+        addr = addr.ipv4_mapped
+    return any(addr in n for n in nets)
+
+
+def client_ip(peer, forwarded, nets=None):
+    """실제 손님 IP: 바로 붙은 쪽(peer)이 믿는 프록시일 때만 X-Forwarded-For를 오른쪽부터 보며 믿는 프록시가 아닌 첫 주소.
+    믿지 않는 곳에서 온 X-Forwarded-For는 무시한다 (아무나 머리글을 바꿔 로그인 제한을 피하지 못하게)."""
+    nets = trusted_proxies() if nets is None else nets
+    ip = peer or "?"
+    if not _in(ip, nets):
+        return ip
+    for hop in reversed([h.strip() for h in str(forwarded or "").split(",") if h.strip()]):
+        if not _in(hop, nets):
+            try:
+                return str(ipaddress.ip_address(hop))
+            except ValueError:
+                return ip   # 이상한 값이면 프록시 주소로 (모두 한 묶음으로 제한된다)
+    return ip
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "tgup"
     sys_version = ""
+    timeout = 30   # 요청을 아주 느리게 보내며 연결(스레드)을 붙잡아 두지 못하게
 
     def log_message(self, fmt, *args):  # 접근 로그는 디버그로만 (화면이 몇 초마다 상태를 묻는다)
         log.debug("%s - %s", self.address_string(), fmt % args)
@@ -118,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(405, {"success": False, "error": "MCP는 POST만 받습니다."}, extra={"Allow": "POST"})
         user = self._user()
         if path == "/api/auth/state":
-            return self._send(200, {"success": True, "setup": auth.needs_setup(), "version": config.version(),
+            return self._send(200, {"success": True, "setup": auth.needs_setup(),   # 버전은 로그인한 사람에게만 (/api/info)
                                     "user": auth.public_user(user) if user else None})
         if path == "/login" and user:
             return self._send(302, b"", extra={"Location": "./"})
@@ -222,7 +270,7 @@ class Handler(BaseHTTPRequestHandler):
         fail = lambda code, msg: self._send(code, {"success": False, "error": msg})  # noqa: E731
         try:
             if path == "/api/auth/login":
-                ip = self.client_address[0] if self.client_address else "?"
+                ip = client_ip(self.client_address[0] if self.client_address else "?", self.headers.get("X-Forwarded-For"))
                 if auth.throttled(ip):
                     return fail(429, "로그인 실패가 너무 많습니다. 10분 뒤에 다시 시도하세요.")
                 found = auth.verify_password(body.get("username"), str(body.get("password") or ""))
@@ -236,7 +284,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/auth/setup":  # 사용자가 하나도 없을 때만: 첫 관리자 만들기
                 if not auth.needs_setup():
                     return fail(403, "이미 관리자 계정이 있습니다.")
-                auth.create_user(body.get("username"), str(body.get("password") or ""))
+                auth.create_user(body.get("username"), str(body.get("password") or ""), first=True)
                 found = auth.find_user(body.get("username"))
                 return self._send(200, {"success": True, "user": auth.public_user(found)},
                                   extra={"Set-Cookie": self._session_cookie(found, bool(body.get("remember")))})
@@ -244,8 +292,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"success": True},
                                   extra={"Set-Cookie": f"{auth.COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"})
             if path == "/api/auth/password":  # 내 비밀번호 바꾸기: 다른 기기의 로그인은 끊기고 이 기기는 새 쿠키
+                key = "pw:" + user["username"].lower()   # 쿠키를 훔친 사람이 지금 비밀번호를 무작위로 맞혀 보지 못하게
+                if auth.throttled(key):
+                    return fail(429, "비밀번호 확인 실패가 너무 많습니다. 10분 뒤에 다시 시도하세요.")
                 if not auth.verify_password(user["username"], str(body.get("current") or "")):
+                    auth.record_failure(key)
+                    time.sleep(0.5)
                     return fail(400, "지금 비밀번호가 틀렸습니다.")
+                auth.clear_failures(key)
                 changed = auth.set_password(user["username"], str(body.get("new") or ""))
                 return self._send(200, {"success": True}, extra={"Set-Cookie": self._session_cookie(changed, True)})
             if path == "/api/users":

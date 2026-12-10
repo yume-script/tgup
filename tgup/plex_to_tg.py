@@ -83,7 +83,7 @@ import urllib.parse
 
 from aiohttp import ClientTimeout
 
-from . import compat as config_store, compat as transcode, fastupload, folder_watch, hardsub_llm, mountfix, music, throttle, tgaccount as telegram_src, tvrec, youtube
+from . import compat as config_store, compat as transcode, fastupload, folder_watch, hardsub_llm, mountfix, music, plexrelay, throttle, tgaccount as telegram_src, tvrec, youtube
 from core import memtrim  # noqa: E402 - 큰 작업 뒤 쓰고 난 메모리를 OS에
 
 # ── 드라이브에서 바로 재생되는 영상 (규칙의 skip_cloud) ──
@@ -656,11 +656,7 @@ def _state_path():
 
 
 def load_state():
-    try:
-        with open(_state_path(), "r", encoding="utf-8") as f:
-            st = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        st = {}
+    st = config_store.read_json(_state_path(), {})   # 깨졌으면 .bak에서 (올린 기록을 통째로 잃지 않게)
     st = st if isinstance(st, dict) else {}
     st.setdefault("rules", {})
     st.setdefault("history", [])
@@ -682,11 +678,7 @@ def load_state():
 
 def save_state(st):
     with _lock:
-        os.makedirs(config_store.DATA_DIR, exist_ok=True)
-        tmp = _state_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(st, f, ensure_ascii=False)
-        os.replace(tmp, _state_path())
+        config_store.write_json(_state_path(), st)
 
 
 def _queue_path():
@@ -699,11 +691,7 @@ QUEUE_FIELDS = ("rule", "key", "title", "sig", "test", "force", "again", "pin", 
 def load_queue():
     """서버를 다시 켜기 전의 올릴 차례 목록 (지금 있는 규칙의 것만) - 예전엔 메모리에만 두어 다시 켜면 목록이 사라졌다
     (Plex 규칙은 최근 SCAN_SIZE개만 다시 보므로 그보다 뒤에 있던 것은 다시 들어오지도 않았다)"""
-    try:
-        with open(_queue_path(), "r", encoding="utf-8") as f:
-            raw = json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError, OSError):
-        return []
+    raw = config_store.read_json(_queue_path(), [])
     try:
         rules = {r["id"] for r in load_settings()["rules"]}
     except Exception:  # noqa: BLE001 - 설정을 못 읽으면 걸러내지 않는다 (run_queue가 없는 규칙은 건너뜀)
@@ -722,11 +710,7 @@ def load_queue():
 
 def save_queue(queue):
     with _lock:
-        os.makedirs(config_store.DATA_DIR, exist_ok=True)
-        tmp = _queue_path() + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump([{k: j[k] for k in QUEUE_FIELDS if k in j} for j in queue], f, ensure_ascii=False)
-        os.replace(tmp, _queue_path())
+        config_store.write_json(_queue_path(), [{k: j[k] for k in QUEUE_FIELDS if k in j} for j in queue])
 
 
 # ---------------------------------------------------------------------------
@@ -994,6 +978,7 @@ class Mirror:
         """plex_json(src, path, params) -> dict, plex_src(id) -> (cfg, src), tg_for(id) -> TelegramSource, http() -> ClientSession,
         playing() -> 지금 누가 서버 변환(재생)으로 보고 있나 - 그동안은 올리기 인코딩을 멈춰 재생이 끊기지 않게"""
         self.plex_json, self.plex_src, self.tg_for, self.http = plex_json, plex_src, tg_for, http
+        self.relay = plexrelay.PlexRelay(http)   # ffmpeg/ffprobe에 Plex 토큰을 명령줄로 넘기지 않게 (tgup/plexrelay.py)
         self.playing = playing or (lambda: False)
         self._main = Lane("")    # 계정 줄 밖에서 부를 때 (시험·화면 요청)
         self.lanes = {}          # 텔레그램 소스 id -> Lane (지금 도는 줄)
@@ -1426,7 +1411,7 @@ class Mirror:
         if local and os.path.isfile(local) and os.access(local, os.R_OK):
             args = ["-i", local]
         elif part.get("key"):   # Plex가 다른 컴퓨터면 Plex 주소로 (그 지점 근처만 Range로 받는다)
-            args = ["-headers", f"X-Plex-Token: {src.get('token', '')}\r\n", "-i", f"{src['url']}{part['key']}"]
+            args = ["-i", await self._plex_input(src, part["key"])]
         else:
             raise ValueError("Plex 항목에 파일 정보가 없습니다.")
         return await self._grab_sheet(args, duration, path, strips)
@@ -2672,15 +2657,14 @@ class Mirror:
         local_ok = bool(local_file and os.path.isfile(local_file) and os.access(local_file, os.R_OK))
         side = sidecar_subs(local_file) if local_ok else []   # Plex가 아직 못 읽은 옆 자막 파일도 자막으로 친다
         # 3) 소프트 자막: 파일 안의 자막 트랙은 Plex 정보에 없을 수 있어 파일을 직접 열어 본다 (ffprobe, 머리만 읽음) - 있으면 바로 올림
-        soft = await self._probe_subs(local_file if local_ok else f"{src['url']}{part['key']}",
-                                      None if local_ok else src.get("token"))
+        remote = None if local_ok else await self._plex_input(src, part["key"])   # 토큰은 중계가 붙인다
+        soft = await self._probe_subs(local_file if local_ok else remote)
         if soft is None:   # ffprobe가 없거나 못 열었으면 Plex 정보로
             soft = [{"codec": x.get("codec", ""), "lang": x.get("languageCode") or x.get("languageTag") or "",
                      "title": x.get("title") or x.get("displayTitle") or "", "forced": bool(x.get("forced"))} for x in subs if not x.get("key")]
         elif rule["wait_subs"]:   # 자막대기 규칙만: 자막 글자를 5분 간격으로 조금씩 읽어 한국어인지 (대기없음이면 건너뜀)
-            await folder_watch.detect_sub_langs(local_file if local_ok else f"{src['url']}{part['key']}", soft,
-                                                (m.get("duration") or media.get("duration") or 0) / 1000,
-                                                None if local_ok else f"X-Plex-Token: {src.get('token', '')}\r\n")
+            await folder_watch.detect_sub_langs(local_file if local_ok else remote, soft,
+                                                (m.get("duration") or media.get("duration") or 0) / 1000)
         sub_det = {t["index"]: t["detected"] for t in soft if t.get("detected") and t.get("index") is not None}
         # 4) 자막 파일을 기다린다 (정한 분만큼 - 0이면 생길 때까지). 파일 안의 자막은 한국어(또는 언어 표시 없음) 글자 자막만 친다
         #    - 영어만·그림 자막(PGS)만·간판/노래(forced)만이면 한국어 자막 파일을 기다린다
@@ -3425,15 +3409,17 @@ class Mirror:
                 log.warning("자동 올리기: 지난번에 올린 조각 %s개를 지우지 못했습니다: %s", len(ids), e)
         save_state(state)
 
-    async def _probe_subs(self, target, token=None):
+    async def _plex_input(self, src, part_key):
+        """Plex 파일 주소를 ffmpeg/ffprobe에 넘길 모양으로: 토큰은 127.0.0.1 중계가 붙인다 (명령줄에 안 보이게)"""
+        return await self.relay.url(f"{src['url']}{part_key}", src.get("token"), src.get("verify_ssl", True))
+
+    async def _probe_subs(self, target):
         """파일 안의 자막 트랙 [{codec, lang}] (없으면 []). ffprobe가 없거나 못 열면 None"""
         fp = transcode.ffprobe_path()
         if not fp or not target:
             return None
         args = [fp, "-v", "error", "-select_streams", "s", "-show_entries",
                 "stream=index,codec_name:stream_tags=language,title:stream_disposition=forced", "-of", "json"]
-        if token:   # Plex에서 바로 (파일 머리만 읽는다)
-            args += ["-headers", f"X-Plex-Token: {token}\r\n"]
         try:
             proc = await asyncio.create_subprocess_exec(*args, target, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
             out, _err = await asyncio.wait_for(proc.communicate(), 120)

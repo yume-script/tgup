@@ -105,10 +105,17 @@ def accounts():
 
 
 def save_accounts(items):
-    data = compat.load()
-    data["accounts"] = [{"id": a["id"], "name": a.get("name", ""), "phone": a.get("phone", ""),
-                         **({"proxy": a["proxy"]} if a.get("proxy") else {})} for a in items]
-    compat.save(data)
+    rows = [{"id": a["id"], "name": a.get("name", ""), "phone": a.get("phone", ""),
+             **({"proxy": a["proxy"]} if a.get("proxy") else {})} for a in items]
+    compat.update(lambda data: data.__setitem__("accounts", rows))
+
+
+def edit_accounts(fn):
+    """계정 목록 읽고-고치고-쓰기를 한 잠금 안에서: fn(items)가 목록을 고친다 (새 목록을 돌려주면 그걸로)"""
+    with compat.LOCK:
+        items = accounts()
+        out = fn(items)
+        save_accounts(items if out is None else out)
 
 
 # ---------------------------------------------------------------------------
@@ -210,15 +217,13 @@ class TelegramAccount:
         return next((a["phone"] for a in accounts() if a["id"] == self.id), "")
 
     def _save_phone(self, phone):
-        items = accounts()
-        for a in items:
-            if a["id"] == self.id:
-                a["phone"] = phone
-        save_accounts(items)
+        def _set(items):
+            for a in items:
+                if a["id"] == self.id:
+                    a["phone"] = phone
+        edit_accounts(_set)
         if self.id == ACCOUNT_ID:   # 예전 설정 자리에도 (되돌려도 그대로)
-            data = compat.load()
-            data.setdefault("telegram", {})["phone"] = phone
-            compat.save(data)
+            compat.update(lambda data: data.setdefault("telegram", {}).__setitem__("phone", phone))
 
     async def get_client(self):
         conf = api_conf()

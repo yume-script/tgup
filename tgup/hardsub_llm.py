@@ -46,12 +46,12 @@ def key_from_env():
 
 
 def save_key(key):
-    data = compat.load()
-    if key:
-        data["hardsub_llm_key"] = str(key).strip()
-    else:
-        data.pop("hardsub_llm_key", None)
-    compat.save(data)
+    def _set(data):
+        if key:
+            data["hardsub_llm_key"] = str(key).strip()
+        else:
+            data.pop("hardsub_llm_key", None)
+    compat.update(_set)
 
 
 def ready(conf):
