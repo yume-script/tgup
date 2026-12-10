@@ -1083,6 +1083,7 @@
     }
 
     // ── 규칙 ──
+    let rulesTabSel = 'common';   // 규칙 탭: 마지막으로 본 탭 ('common' 또는 규칙 id)
     async function renderRules(pane) {
         clear(pane).appendChild(loading());
         let data, opts;
@@ -1144,6 +1145,25 @@
             h('option', { value: String(v), text: t, selected: st.max_gb === v })));
         const rulesBox = h('div', { class: 'mirror-rules' });
         const rows = [];
+        // [공통] [규칙1] [규칙2] … 탭 - 규칙이 많아도 한 번에 하나만 보이게 (고른 탭은 다시 그려도 기억: rulesTabSel)
+        const ruleTabs = h('div', { class: 'tgup-subtabs rule-tabs', role: 'tablist' });
+        const KIND_NAME = { plex: 'Plex', folder: '폴더', music: '음악', youtube: '유튜브·X', tv: 'TV 녹화' };
+        let commonBox = null;
+        let cur = 'common';   // 'common' 또는 규칙 row
+        const selectTab = (t) => {
+            cur = t === 'common' || rows.includes(t) ? t : 'common';
+            rulesTabSel = cur === 'common' ? 'common' : (cur.id || rows.indexOf(cur));
+            if (commonBox) commonBox.forEach((el) => el.classList.toggle('hidden', cur !== 'common'));
+            rows.forEach((x) => x.card.classList.toggle('hidden', x !== cur));
+            drawTabs();
+        };
+        const drawTabs = () => {
+            const btn = (t, label, title, off) => h('button', { type: 'button', role: 'tab', class: `${cur === t ? 'is-on' : ''}${off ? ' rule-tab-off' : ''}`,
+                'aria-selected': String(cur === t), title, on: { click: () => selectTab(t) } }, label);
+            clear(ruleTabs).append(btn('common', h('span', {}, icon('gear'), ' 공통'), '확인 간격·인코더·제외 파일·하드섭 판단·디스코드 알림'),
+                ...rows.map((x, i) => { const l = x.label(); return btn(x, `${i + 1}. ${l.text}`, `${l.title}${l.off ? ' (꺼짐)' : ''}`, l.off); }),
+                h('button', { type: 'button', class: 'rule-tab-add', title: '규칙 추가', on: { click: () => { addRule(); selectTab(rows[rows.length - 1]); } } }, icon('plus')));
+        };
         const opt = (v, t, sel, name) => h('option', { value: v, text: t, selected: sel, dataset: { name: name || t } });
 
         const addRule = (r = {}) => {
@@ -1247,7 +1267,12 @@
                 try { const t = await post('api/tgup/test', { rule: row.id }); toast(`"${t.title}"을(를) 올리기 시작합니다. 진행 상태에서 보세요.`); }
                 catch (e) { toast(e.message, 'error', 6000); }
             } } }, icon('paper-plane'), ' 가장 최근 것 하나 올려 보기');
-            const del = h('button', { class: 'btn btn-sm', on: { click: () => { rows.splice(rows.indexOf(row), 1); card.remove(); } } }, icon('trash'), ' 지우기');
+            const del = h('button', { class: 'btn btn-sm', on: { click: () => {
+                if (!confirm(`규칙 "${row.label().text}"을(를) 지울까요? (저장해야 반영됩니다)`)) return;
+                const i = rows.indexOf(row);
+                rows.splice(i, 1); card.remove();
+                selectTab(rows[Math.min(i, rows.length - 1)] || 'common');
+            } } }, icon('trash'), ' 이 규칙 지우기');
             const plexField = field('Plex 라이브러리', plexSel);
             const folderField = field('폴더', h('div', { class: 'toolbar mirror-folder-row' }, folderIn, pickBtn),
                 '[고르기]에서 rclone 드라이브를 고르거나, rclone mount로 붙인 폴더(/로 시작) 또는 rclone 원격 "이름:경로"를 적으세요. 하위 폴더까지 봅니다.'
@@ -1342,14 +1367,28 @@
                     relay_channels: Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k]) => k),
                     relay_titles: Object.fromEntries(Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k, x]) => [k, x.title])) };
             } };
+            // 탭 이름: 올릴 채널 이름 (없으면 종류·폴더·라이브러리)
+            row.card = card;
+            row.label = () => {
+                const ch = chSel.value ? (((chSel.selectedOptions[0] || {}).dataset || {}).name || chSel.value) : '';
+                const kind = KIND_NAME[kindSel.value] || kindSel.value;
+                const src = kindSel.value === 'plex' ? (((plexSel.selectedOptions[0] || {}).dataset || {}).name || '')
+                    : ['folder', 'music'].includes(kindSel.value) ? folderIn.value.trim().replace(/\/+$/, '').split(/[/:]/).pop() : '';
+                const text = ch || src || `새 규칙 (${kind})`;
+                return { text: text.length > 24 ? `${text.slice(0, 23)}…` : text, title: `${kind}${src ? ` · ${src}` : ''}${ch ? ` → ${ch}` : ''}`, off: !enabledIn.checked };
+            };
+            card.addEventListener('change', drawTabs);
             rows.push(row);
             rulesBox.appendChild(card);
             if (r.channel && opts.telegram.length) fillChannels();
         };
         st.rules.forEach(addRule);
+        rows.forEach((x) => x.card.classList.add('hidden'));
 
         const save = h('button', { class: 'btn btn-accent' }, icon('check'), ' 저장');
         save.addEventListener('click', async () => {
+            const bad = rows.find((x) => !x.get().channel);   // 채널을 안 고른 규칙 - 그 탭을 열어 보여 줌
+            if (bad) { selectTab(bad); toast(`규칙 "${bad.label().text}"의 텔레그램 채널을 골라 주세요.`, 'error', 6000); return; }
             save.disabled = true;
             try {
                 const r = await post('api/tgup/settings', { interval: Number(intervalIn.value), max_gb: Number(maxSel.value), max_gb_v: 1, encoder: encSel.value,
@@ -1390,7 +1429,7 @@
             h('div', { class: 'toolbar' }, h('span', { class: 'muted', text: '알릴 것:' }), h('label', { class: 'check' }, okIn, ' 올림'),
                 h('label', { class: 'check' }, failIn, ' 실패'), h('label', { class: 'check' }, skipIn, ' 건너뜀 (이미 올린 파일·너무 큰 파일 등)')),
             h('div', { class: 'toolbar' }, notifyBtn('save', ' 알림 저장', 'check', 'btn-accent'), notifyBtn('test', ' 시험 알림 보내기', 'paper-plane')));
-        clear(pane).append(h('div', { class: 'src-card' },
+        const commonCard = h('div', { class: 'rule-common' },
             h('p', { text: '고른 Plex 라이브러리에 새 동영상(영화·에피소드)이 들어오거나, 고른 rclone 드라이브 폴더에 새 동영상이 올라오면 '
                 + '로그인해 둔 텔레그램 계정으로 고른 채널에 올립니다. 규칙을 처음 저장할 때 이미 있던 것은 올리지 않고 그 뒤에 들어온 것부터 올립니다. '
                 + '텔레그램 앱에서 바로 재생되는 mp4(H.264/AAC)로 올리고, 한도를 넘는 파일은 "이름_0000.mp4", "이름_0001.mp4"…로 나눠 올립니다. '
@@ -1409,11 +1448,19 @@
             field('업로드 동시 조각 수', parSel, '파일을 512KB 조각으로 나눠 텔레그램에 연결 여러 개로 동시에 올립니다 (같은 회선에서 보통 몇 배 빠름). '
                 + '텔레그램이 속도를 늦추면(속도 제한 감지) 그 계정은 자동으로 1로. 너무 크게 하면 일반 계정은 요청 제한에 더 자주 걸릴 수 있습니다.'),
             field('제외할 파일 (정규식, 한 줄에 하나)', excludeIn, '파일 이름·제목·경로에 맞으면 올리지 않고 최근 기록에 "제외"로 남깁니다. 예: S101, S201, Featurettes 폴더 아래는 (?i)(^|[\\\\/])featurettes[\\\\/] (대소문자 무시는 (?i)를 앞에).'),
-            llmBox,
+            llmBox);
+        commonBox = [commonCard, notifyCard];
+        clear(pane).append(h('div', { class: 'src-card' },
+            ruleTabs,
+            commonCard,
             rulesBox,
-            h('div', { class: 'toolbar' }, h('button', { class: 'btn', on: { click: () => addRule() } }, icon('plus'), ' 규칙 추가'), save),
+            h('div', { class: 'toolbar' }, h('button', { class: 'btn', on: { click: () => { addRule(); selectTab(rows[rows.length - 1]); } } }, icon('plus'), ' 규칙 추가'), save,
+                h('span', { class: 'field-hint', text: '저장은 공통과 모든 규칙을 한꺼번에 저장합니다.' })),
             h('p', { class: 'field-hint', text: '올리려면 그 채널에 글을 쓸 수 있어야 합니다(채널 관리자). Plex 서버의 파일 경로가 이 컴퓨터에서 보이면(PLEX_PATH_MAP으로 바꿈) 그대로 쓰고, '
                 + '아니면 Plex에서 data/tgup의 임시 폴더로 받은 뒤 올리고 지웁니다(파일 크기만큼 빈 공간 필요).' })), notifyCard);
+        // 지난번에 보던 탭 (규칙 id 또는 순서)
+        const prev = rulesTabSel;
+        selectTab(prev === 'common' ? 'common' : rows.find((x) => x.id && x.id === prev) || rows[typeof prev === 'number' ? prev : -1] || 'common');
     }
 
     // ── 진행 상태 ──
