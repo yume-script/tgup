@@ -27,6 +27,11 @@
   POST /api/tgup/tv/rec       {ch_id, title, start, end, desc, rule, now} 예약 / 지금 녹화 (now면 start·end는 비워도 됨)
   POST /api/tgup/tv/action    {id, action: stop|delete|upload|rule, rule}
   POST /api/tgup/tv/series    {ch_id, keyword, rule} 매회 녹화 / {id, delete: true} 지우기
+  내장 EPG (tgup/epgmaker.py - epg2xml):
+  GET  /api/tgup/epg          설정 + 상태 (다음 만들 때, 만드는 중이면 로그)
+  POST /api/tgup/epg/settings {enabled, mode, providers, cron, timeout, proxy}
+  POST /api/tgup/epg/run      지금 만들기 (뒤에서)
+  GET  /api/tgup/epg/xmltv.xml  만든 XMLTV 그대로 (다른 프로그램에서 쓸 때, 로그인 필요)
 """
 import asyncio
 import logging
@@ -34,7 +39,7 @@ import os
 import threading
 import time
 
-from . import chcopy, compat, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, tgaccount, tvrec, youtube
+from . import chcopy, compat, epgmaker, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, tgaccount, tvrec, youtube
 
 log = logging.getLogger("tgup")
 CALL_TIMEOUT = 120
@@ -120,10 +125,12 @@ class _Runner:
         self.tv_guide = tvrec.Guide(lambda: self.http)   # TV 녹화 (편성표 보며 녹화 -> TV 녹화 규칙으로 올리기)
         self.tv = tvrec.Recorder(self.tv_guide, enqueue=lambda rule, key, title: self.mirror.add_tv(rule, key, title))
         self._tv_task = asyncio.ensure_future(self.tv.loop())
+        self.epg_maker = epgmaker.EpgMaker()   # 내장 EPG (epg2xml - 정한 때마다 편성표를 만든다)
+        self._epg_task = asyncio.ensure_future(_epg_maker_loop())
 
     async def _teardown(self):
         for task in (self._task, getattr(self, "_notify_task", None), getattr(self, "_copy_task", None), getattr(self, "_watch_task", None),
-                     getattr(self, "_tv_task", None)):
+                     getattr(self, "_tv_task", None), getattr(self, "_epg_task", None)):
             if task:
                 task.cancel()
                 try:
@@ -284,6 +291,13 @@ def api_get(path, query):
         return _tv_state()
     if path == "/api/tgup/tv/guide":
         return RUNNER.call(_tv_guide(query.get("refresh") in ("1", "true")), 300)
+    if path == "/api/tgup/epg":
+        return _epg_state()
+    if path == "/api/tgup/epg/xmltv.xml":
+        if not epgmaker.xml_mtime():
+            raise ApiError(404, "아직 만든 편성표가 없습니다.")
+        with open(epgmaker.xml_path(), "rb") as f:
+            return f.read(), "application/xml; charset=utf-8"
     if path == "/api/tgup/shot":
         shot = RUNNER.mirror.shot_file(query.get("rule", ""), query.get("key", ""))
         if not shot:
@@ -536,6 +550,17 @@ def api_post(path, body):
             return {"success": True, "title": RUNNER.run(fns[action], rule, key)}
         except ValueError as e:
             raise ApiError(400, str(e))
+    if path == "/api/tgup/epg/settings":
+        data = compat.load()
+        try:
+            data["epg_maker"] = epgmaker.clean_settings(body or {})
+        except ValueError as e:
+            raise ApiError(400, str(e))
+        compat.save(data)
+        return _epg_state()
+    if path == "/api/tgup/epg/run":
+        RUNNER.call(_epg_maker_start(), 120)
+        return _epg_state()
     if path.startswith("/api/tgup/tv/"):
         return _tv_post(path, body or {})
     if path == "/api/tgup/account":
@@ -769,3 +794,45 @@ def _tv_post(path, body):
     except ValueError as e:
         raise ApiError(400, str(e))
     raise ApiError(404, "없는 주소입니다.")
+
+
+# ---------------------------------------------------------------------------
+# 내장 EPG (tgup/epgmaker.py) - epg2xml로 TV 녹화 채널의 편성표를 이 서버가 직접 만든다 (YMPlayer와 같음)
+# ---------------------------------------------------------------------------
+async def _epg_wanted():
+    """TV 녹화 채널 [{name, tvg_id}] (만들 채널 "TV 녹화 채널 이름에 맞는 채널만"일 때)"""
+    try:
+        chans = await RUNNER.tv_guide.load_channels()
+    except Exception as e:  # noqa: BLE001
+        log.info("[내장 EPG] TV 녹화 채널 목록 실패: %s", e)
+        return []
+    return [{"name": c.get("name", ""), "tvg_id": c.get("tvg_id", "")} for c in chans]
+
+
+async def _epg_maker_start():
+    return RUNNER.epg_maker.start(epgmaker.load_settings(), await _epg_wanted())
+
+
+async def _epg_maker_loop():
+    """1분마다: 켜 있고 만들 때가 됐으면 만든다 (crontab으로 정한 때, 만든 것이 없으면 바로)"""
+    await asyncio.sleep(30)
+    while True:
+        try:
+            if RUNNER.epg_maker.due(epgmaker.load_settings()):
+                await asyncio.shield(await _epg_maker_start())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            log.warning("[내장 EPG] %s", e)
+        await asyncio.sleep(60)
+
+
+def _epg_state():
+    settings = epgmaker.load_settings()
+    mk = RUNNER.epg_maker
+    running = RUNNER.run(mk.running)
+    return {"success": True, "settings": settings, "status": epgmaker.load_status(),
+            "next_runs": epgmaker.next_runs(settings["cron"]) if settings["enabled"] else [],
+            "running": running, "log": mk.log_tail[-15:] if running else [],
+            "providers": list(epgmaker.PROVIDERS), "has_xml": bool(epgmaker.xml_mtime()),
+            "builtin_on": tvrec.load_settings()["epg_builtin"]}

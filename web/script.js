@@ -366,22 +366,25 @@
         const num = (v, min, max) => h('input', { class: 'input', type: 'number', min: String(min), max: String(max), value: String(v), style: { width: '6rem' } });
         const padB = num(s.pad_before, 0, 30), padA = num(s.pad_after, 0, 120), nowMin = num(s.now_min, 5, 720);
         const keepIn = h('input', { type: 'checkbox', checked: !!s.keep_after_upload });
+        const builtinIn = h('input', { type: 'checkbox', checked: !!s.epg_builtin });
         const saveBtn = h('button', { class: 'btn btn-accent' }, icon('check'), ' 설정 저장');
         saveBtn.addEventListener('click', async () => {
             saveBtn.disabled = true;
             try {
                 await post('api/tgup/tv/settings', { m3u: m3uIn.value, m3u_text: m3uText.value, epg: epgIn.value, iface: ifaceIn.value.trim(), rule: defRule.value,
-                    pad_before: Number(padB.value), pad_after: Number(padA.value), now_min: Number(nowMin.value), keep_after_upload: keepIn.checked });
+                    pad_before: Number(padB.value), pad_after: Number(padA.value), now_min: Number(nowMin.value), keep_after_upload: keepIn.checked, epg_builtin: builtinIn.checked });
                 toast('저장했습니다.', 'success');
                 tvState.guide = null;
                 renderTv(pane, true);
             } catch (e) { toast(e.message, 'error', 6000); } finally { saveBtn.disabled = false; }
         });
+        const epgBox = h('div');
         const setCard = h('details', { class: 'src-card', open: !(s.m3u || s.m3u_text) },
             h('summary', { class: 'pane-title', style: { cursor: 'pointer' } }, icon('gear'), ' 녹화 설정'),
             field('M3U 채널 목록 주소 (한 줄에 하나)', m3uIn, 'IPTV M3U 주소, 방송 주소(http·HLS·udp:// · rtp:// 멀티캐스트), 또는 이 서버의 파일 경로. "이름 | 주소"로 이름을 붙일 수 있습니다.'),
             field('M3U 붙여 넣기', m3uText),
             field('편성표 (XMLTV) 주소 (한 줄에 하나)', epgIn, '채널은 tvg-id → 표시 이름 → 채널 이름 순서로 짝짓습니다. .xml.gz도 됩니다.'),
+            h('label', { class: 'check' }, builtinIn, ' 내장 EPG 사용 (아래 "내장 EPG"가 이 채널 이름으로 만든 편성표를 합침 - 편성표 주소가 없어도 됨)'),
             h('div', { class: 'row-2' }, field('멀티캐스트 받을 네트워크 카드 IP', ifaceIn, '멀티캐스트(udp:// · rtp://) 채널을 이 IP의 랜카드로 받습니다.'),
                 field('다 녹화하면 올릴 규칙 (기본)', defRule, '예약마다 따로 고를 수 있습니다.')),
             h('div', { class: 'toolbar' }, h('span', { class: 'muted', text: '앞 여유' }), padB, h('span', { class: 'muted', text: '분 · 뒤 여유' }), padA,
@@ -399,12 +402,90 @@
                 guideBox,
                 h('p', { class: 'field-hint', text: '방송을 원본 그대로(-c copy) MPEG-TS로 녹화합니다. 끊기면 10초 뒤 다시 붙어 이어 녹화하고(예비 주소가 있으면 번갈아), 서버를 다시 켜도 남은 시간만큼 이어서 녹화합니다. '
                     + '다 녹화하면 고른 TV 녹화 규칙의 진행 목록에 들어가 규칙의 화질 이하 H.264/AAC mp4로 인코딩해 올립니다. 저작권이 있는 방송은 권리자가 허락한 범위에서만 올려 주세요.' })),
-            setCard);
+            setCard, epgBox);
+        renderEpgMaker(epgBox);
         loadGuide(refresh);
         // 녹화 중·예약이 있으면 20초마다 목록 새로 (이 탭을 보고 있을 때만)
         if ((st.recs || []).some((r) => ['recording', 'scheduled'].includes(r.status))) {
             tvState.timer = setTimeout(() => { if (!pane.hidden) renderTvList(pane); }, 20000);
         }
+    }
+    // 내장 EPG (tgup/epgmaker.py - epg2xml): KT·LG·SK·다음·네이버·티빙·웨이브·SPOTV 편성표를 이 서버가 XMLTV로 만든다 (YMPlayer와 같음)
+    async function renderEpgMaker(box) {
+        const card = h('details', { class: 'src-card epg-maker' }, h('summary', { class: 'pane-title', style: { cursor: 'pointer' } }, icon('calendar-days'), ' 내장 EPG (epg2xml)'), loading());
+        clear(box).appendChild(card);
+        let d;
+        try { d = await api('api/tgup/epg'); } catch (e) { card.lastChild.replaceWith(h('p', { class: 'muted error', text: e.message })); return; }
+        card.lastChild.remove();
+        const st = d.settings;
+        card.open = tvState.epgOpen ?? (st.enabled && !(d.status || {}).at);
+        card.addEventListener('toggle', () => { tvState.epgOpen = card.open; });
+        const NAMES = { WAVVE: '웨이브', TVING: '티빙', SPOTV: 'SPOTV', KT: 'KT', LG: 'LG U+', SK: 'SK Btv', DAUM: '다음', NAVER: '네이버' };
+        const onIn = h('input', { type: 'checkbox', checked: st.enabled });
+        const modeIn = h('select', { class: 'select' }, [['match', 'TV 녹화 채널 이름에 맞는 채널만 (권장)'], ['all', '고른 제공자의 모든 채널 (오래 걸림)']]
+            .map(([v, label]) => h('option', { value: v, text: label, selected: st.mode === v })));
+        const provIns = d.providers.map((p) => [p, h('input', { type: 'checkbox', checked: st.providers.includes(p) })]);
+        const cronIn = h('input', { class: 'input mono', value: st.cron || '0 4 * * *', placeholder: '0 4 * * *', spellcheck: false, list: 'epg-cron-presets' });
+        const cronPresets = h('datalist', { id: 'epg-cron-presets' }, [['0 4 * * *', '매일 4시'], ['0 4,16 * * *', '매일 4시·16시'],
+            ['0 */6 * * *', '6시간마다'], ['30 3 * * 1-5', '평일 3시 30분']].map(([v, label]) => h('option', { value: v, label })));
+        const nextOut = h('div', { class: 'field-hint' });
+        const proxyIn = h('input', { class: 'input', value: st.proxy || '', placeholder: '선택 - http://… 또는 socks5://… (해외 서버에서 웨이브가 막힐 때)', spellcheck: false });
+        const timeoutIn = h('input', { class: 'input', type: 'number', min: '10', max: '360', step: '5', value: String(st.timeout ?? 60) });
+        const body = () => ({ enabled: onIn.checked, mode: modeIn.value, providers: provIns.filter(([, c]) => c.checked).map(([p]) => p),
+            cron: cronIn.value.trim(), timeout: Number(timeoutIn.value), proxy: proxyIn.value.trim() });
+        const out = h('div', { class: 'epg-status' });
+        const when = (t) => (t ? new Date(t * 1000).toLocaleString() : '');
+        const showStatus = (x) => {
+            const s = x.status || {};
+            clear(nextOut).append((x.next_runs || []).length ? `다음: ${x.next_runs.map(when).join(' · ')}` : '');
+            const rows = [];
+            if (x.running) rows.push(h('p', { class: 'muted' }, icon('circle-notch', 'fa-spin'), ' 만드는 중...', ...(x.log || []).slice(-3).map((l) => h('div', { class: 'field-hint', text: l }))));
+            if (s.at) rows.push(h('p', { class: 'epg-ok' }, icon('circle-check'), ` 마지막으로 만든 편성표: ${when(s.at)} · 채널 ${s.matched ?? '?'}개 · 프로그램 ${s.programmes ?? 0}개`));
+            if (s.error) rows.push(h('p', { class: 'error' }, icon('circle-xmark'), ` ${when(s.finished)} 실패: ${s.error}`, ...(s.log || []).slice(-3).map((l) => h('div', { class: 'field-hint', text: l }))));
+            if (s.unmatched && s.unmatched.length) rows.push(h('details', {}, h('summary', { text: `편성표를 못 찾은 채널 ${s.unmatched.length}개` }), h('p', { class: 'field-hint', text: s.unmatched.join(', ') })));
+            if (!rows.length) rows.push(h('p', { class: 'muted', text: '아직 만든 편성표가 없습니다.' }));
+            if (s.at && !x.builtin_on) rows.push(h('p', { class: 'field-hint', text: '⚠ 위 [녹화 설정]의 "내장 EPG 사용"을 켜야 TV 녹화 편성표에 합쳐집니다.' }));
+            clear(out).append(...rows);
+        };
+        let poll = 0;
+        const refresh = async () => {
+            clearTimeout(poll);
+            if (!card.isConnected) return;
+            try { d = await api('api/tgup/epg'); } catch (e) { return; }
+            showStatus(d);
+            if (d.running) poll = setTimeout(refresh, 3000);
+            else if (d.status && d.status.ok) tvState.guide = null;   // 새 편성표 - 다음에 TV 탭을 열 때 다시 읽음
+        };
+        const save = h('button', { class: 'btn btn-accent' }, icon('check'), ' 저장');
+        const run = h('button', { class: 'btn' }, icon('rotate'), ' 지금 만들기');
+        save.addEventListener('click', async () => {
+            save.disabled = true;
+            try { d = await post('api/tgup/epg/settings', body()); toast('내장 EPG 설정을 저장했습니다.', 'success'); showStatus(d); } catch (e) { toast(e.message, 'error', 6000); } finally { save.disabled = false; }
+        });
+        run.addEventListener('click', async () => {
+            run.disabled = true;
+            try {
+                await post('api/tgup/epg/settings', body());
+                d = await post('api/tgup/epg/run');
+                showStatus(d);
+                if (d.running) poll = setTimeout(refresh, 3000);
+            } catch (e) { toast(e.message, 'error', 6000); } finally { run.disabled = false; }
+        });
+        card.append(
+            h('p', { class: 'field-hint', text: 'KT·LG U+·SK Btv·다음·네이버·티빙·웨이브·SPOTV의 편성표를 이 서버가 받아 XMLTV로 만듭니다 (epg2xml, YMPlayer의 내장 EPG와 같음). '
+                + '위 [녹화 설정]에서 "내장 EPG 사용"을 켜면 TV 녹화 채널 이름에 맞는 채널을 아래 순서(웨이브 → … → 네이버)로 찾아 편성표에 합칩니다. '
+                + '정한 때(crontab)마다 새로 만들고, 다른 프로그램에서는 api/tgup/epg/xmltv.xml (로그인 필요)로 받을 수 있습니다.' }),
+            h('label', { class: 'check' }, onIn, ' 켜기 (정한 때마다 자동으로 만들기)'),
+            field('만들 채널', modeIn),
+            field('만들 때 (crontab: 분 시 일 월 요일)', h('div', {}, cronIn, cronPresets, nextOut),
+                '예: 0 4 * * * = 매일 4시 · 0 4,16 * * * = 매일 4시와 16시 · 0 */6 * * * = 6시간마다 · 30 3 * * 1-5 = 평일 3시 30분. 시각은 서버 TZ (없으면 한국 시간).'),
+            field('시간 제한 (분)', timeoutIn, '편성표를 받는 데 이보다 오래 걸리면 멈추고 실패로 칩니다 (10~360분). 채널이 많거나 "모든 채널"이면 넉넉하게.'),
+            field('편성표를 받을 곳 (위가 먼저)', h('div', { class: 'toolbar' },
+                ...provIns.map(([p, c]) => h('label', { class: 'check' }, c, ` ${NAMES[p] || p}`)))),
+            field('웨이브 프록시', proxyIn, '웨이브는 해외(오라클 등) 서버에서 막힙니다. 프록시가 없으면 웨이브를 끄세요.'),
+            h('div', { class: 'toolbar' }, save, run), out);
+        showStatus(d);
+        if (d.running) poll = setTimeout(refresh, 3000);
     }
     // 녹화 목록만 새로 (편성표·설정 칸은 그대로 - 입력 중인 것을 지우지 않게)
     async function renderTvList(pane) {

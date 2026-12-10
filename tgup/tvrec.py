@@ -4,7 +4,7 @@
 YMPlayer의 라이브 TV 녹화(dvr.py)를 tgup에 맞게 옮긴 것이다 (M3U·편성표 읽기는 YMPlayer의 iptv.py를 그대로 - tgup/iptv.py).
 - 채널: 설정의 M3U 주소(여러 줄) + 붙여 넣은 M3U. http(s) 방송(HLS·TS…)과 멀티캐스트(udp:// · rtp://)를 ffmpeg가 바로 받는다
   (멀티캐스트는 받을 네트워크 카드 IP를 정할 수 있음 - localaddr).
-- 편성표: XMLTV 주소(여러 줄, .xml.gz도). 채널은 tvg-id -> 표시 이름 -> 채널 이름으로 짝짓는다 (YMPlayer와 같음).
+- 편성표: XMLTV 주소(여러 줄, .xml.gz도) + (켜면) 내장 EPG(epgmaker.py - epg2xml로 이 서버가 만든 것). 채널은 tvg-id -> 표시 이름 -> 채널 이름으로 짝짓는다 (YMPlayer와 같음).
 - 녹화: 예약(편성의 프로그램, 앞뒤 여유) / 지금 녹화(지금 프로그램 끝까지) / 매회 녹화(채널 + 제목 글자 - 편성표에 보이면 예약).
   ffmpeg가 원본 그대로(-c copy) MPEG-TS로 받는다. 끊기면 녹화 시간 안에서 10초 뒤 다시 붙어 다음 조각에 이어 쓰고(예비 주소가 있으면 번갈아),
   끝나면 조각을 이어 붙여 .ts 파일 하나로 만든다. 서버를 다시 켜도 남은 시간만큼 이어서 녹화한다.
@@ -24,7 +24,7 @@ import time
 from collections import deque
 from urllib.parse import urlsplit
 
-from . import compat, iptv
+from . import compat, epgmaker, iptv
 
 log = logging.getLogger("tgup.tv")
 
@@ -38,11 +38,12 @@ EPG_TTL = 1800
 EPG_PAST_SEC = 3 * 3600
 EPG_FUTURE_SEC = 36 * 3600
 FETCH_MAX = 64 * 1024 * 1024
+FILE_MAX = 1024 * 1024 * 1024   # 이 서버의 파일 (내장 EPG의 "모든 채널" 편성표는 클 수 있음)
 M3U_TEXT_MAX = 512 * 1024
 _ID_RE = re.compile(r"^[a-z0-9]{8,16}$")
 _MCAST_RE = re.compile(r"^(udp|rtp)://@?([0-9.]+):(\d{1,5})", re.I)
 DEFAULTS = {"m3u": "", "m3u_text": "", "epg": "", "iface": "", "rule": "", "pad_before": 1, "pad_after": 3,
-            "now_min": 60, "keep_after_upload": False}
+            "now_min": 60, "keep_after_upload": False, "epg_builtin": False}
 
 
 def root():
@@ -108,6 +109,7 @@ def clean_settings(raw, rule_ids=None):
         raise ValueError("기본으로 올릴 규칙을 다시 골라 주세요 (TV 녹화 규칙이 아닙니다).")
     out["rule"] = rule
     out["keep_after_upload"] = bool(raw.get("keep_after_upload"))
+    out["epg_builtin"] = bool(raw.get("epg_builtin"))   # 내장 EPG(epgmaker.py - epg2xml)가 만든 편성표를 합치기
     return out
 
 
@@ -131,7 +133,7 @@ async def _fetch(http, url, timeout=60):
     if not re.match(r"^https?://", url, re.I):
         def read():
             with open(url, "rb") as f:
-                return f.read(FETCH_MAX)
+                return f.read(FILE_MAX)
         return await asyncio.to_thread(read)
     from aiohttp import ClientTimeout
     async with http.get(url, headers={"User-Agent": "Mozilla/5.0 tgup"}, timeout=ClientTimeout(total=timeout)) as r:
@@ -214,17 +216,19 @@ class Guide:
 
     async def load_epg(self, force=False):
         s = load_settings()
-        key = s["epg"]
+        builtin = s["epg_builtin"] and epgmaker.xml_mtime()
+        key = (s["epg"], epgmaker.xml_mtime() if builtin else 0)   # (내장 EPG를 새로 만들면 키가 바뀌어 새로 읽음)
         if not force and key == self.epg_key and time.time() - self.epg_at < EPG_TTL:
             return self.epg
         now = int(time.time())
         parsed, errors = [], []
-        for url in _lines(s["epg"]):
+        urls = _lines(s["epg"]) + ([epgmaker.xml_path()] if builtin else [])
+        for url in urls:
             try:
                 data = await _fetch(self.http(), url, 120)
                 parsed.append(await asyncio.to_thread(iptv.parse_xmltv, data, now - EPG_PAST_SEC, now + EPG_FUTURE_SEC))
             except Exception as e:  # noqa: BLE001
-                errors.append(f"{short(url)}: {e or type(e).__name__}")
+                errors.append(f"{'내장 EPG' if url == epgmaker.xml_path() else short(url)}: {e or type(e).__name__}")
         self.epg = iptv.merge_epg(parsed) if parsed else {"names": {}, "icons": {}, "programmes": {}}
         self.epg_errors = errors
         self.epg_key, self.epg_at = key, time.time()

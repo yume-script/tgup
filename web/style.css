@@ -175,3 +175,8 @@ textarea.input { resize: vertical; }
 .tv-recs .send-row { cursor: default; flex-wrap: wrap; }
 .tv-rec-acts { display: flex; flex-wrap: wrap; gap: 0.3rem; align-items: center; }
 .chip-rec { background: rgba(248, 81, 73, 0.2) !important; color: #f85149; }
+/* 내장 EPG */
+.epg-maker .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; max-width: 16rem; }
+.epg-status p { margin: 0.3rem 0; }
+.epg-ok { color: #3fb950; }
+.epg-status .error { color: #f85149; }
