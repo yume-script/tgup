@@ -147,6 +147,11 @@ class _Runner:
                 await acc.close()
             except Exception:  # noqa: BLE001
                 pass
+        if getattr(self, "mirror", None) and getattr(self.mirror, "relay", None):
+            try:
+                await self.mirror.relay.close()
+            except Exception:  # noqa: BLE001
+                pass
         await self.http.close()
 
     @property
@@ -420,12 +425,11 @@ def api_post(path, body):
         raise ApiError(503, "자동 올리기가 꺼져 있습니다 (aiohttp·telethon 설치 후 다시 시작).")
     m = RUNNER.mirror
     if path == "/api/tgup/settings":
-        data = compat.load()
         try:
-            data["plex_to_tg"] = plex_to_tg.clean_settings(body)
+            clean = plex_to_tg.clean_settings(body)
         except ValueError as e:
             raise ApiError(400, str(e))
-        compat.save(data)
+        compat.update(lambda data: data.__setitem__("plex_to_tg", clean))
         if "hardsub_llm_key" in body:   # 하드섭 판단 LLM 키 (비우면 그대로, "-"면 지움) - 화면에 다시 보내지 않는다
             k = str(body.get("hardsub_llm_key") or "").strip()
             if k == "-":
@@ -448,8 +452,7 @@ def api_post(path, body):
             if not ok:
                 raise ApiError(400, f"디스코드로 보내지 못했습니다: {msg}")
             return {"success": True}
-        data["notify"] = new
-        compat.save(data)
+        compat.update(lambda d: d.__setitem__("notify", new))
         return {"success": True, "notify": notify.public(notify.settings())}
     if path == "/api/tgup/check":
         RUNNER.run(m.wake)
@@ -551,12 +554,11 @@ def api_post(path, body):
         except ValueError as e:
             raise ApiError(400, str(e))
     if path == "/api/tgup/epg/settings":
-        data = compat.load()
         try:
-            data["epg_maker"] = epgmaker.clean_settings(body or {})
+            clean = epgmaker.clean_settings(body or {})
         except ValueError as e:
             raise ApiError(400, str(e))
-        compat.save(data)
+        compat.update(lambda data: data.__setitem__("epg_maker", clean))
         return _epg_state()
     if path == "/api/tgup/epg/run":
         RUNNER.call(_epg_maker_start(), 120)
@@ -592,24 +594,30 @@ def _copy(body):
         raise ApiError(400, str(e))
 
 
+def _set_field(items, acc_id, key, value):
+    for a in items:
+        if a["id"] == acc_id:
+            a[key] = value
+
+
 def _account(body):
     action = body.get("action")
     acc_id = str(body.get("account") or tgaccount.ACCOUNT_ID)
     if action == "add":   # 계정 더하기 (로그인은 그 계정 카드에서)
-        items = tgaccount.accounts()
-        if len(items) >= tgaccount.MAX_ACCOUNTS:
-            raise ApiError(400, f"텔레그램 계정은 {tgaccount.MAX_ACCOUNTS}개까지 넣을 수 있습니다.")
-        new = {"id": tgaccount.new_account_id(), "name": str(body.get("name") or "").strip()[:40], "phone": ""}
-        tgaccount.save_accounts([*items, new])
+        new = {"id": "", "name": str(body.get("name") or "").strip()[:40], "phone": ""}
+
+        def _add(items):
+            if len(items) >= tgaccount.MAX_ACCOUNTS:
+                raise ApiError(400, f"텔레그램 계정은 {tgaccount.MAX_ACCOUNTS}개까지 넣을 수 있습니다.")
+            new["id"] = tgaccount.new_account_id()
+            items.append(new)
+        tgaccount.edit_accounts(_add)
         return {"success": True, "id": new["id"]}
     if acc_id not in {a["id"] for a in tgaccount.accounts()}:
         raise ApiError(404, "없는 텔레그램 계정입니다.")
     if action == "rename":
-        items = tgaccount.accounts()
-        for a in items:
-            if a["id"] == acc_id:
-                a["name"] = str(body.get("name") or "").strip()[:40]
-        tgaccount.save_accounts(items)
+        name = str(body.get("name") or "").strip()[:40]
+        tgaccount.edit_accounts(lambda items: _set_field(items, acc_id, "name", name))
         return {"success": True}
     if action == "proxy":   # 계정별 프록시 (같은 채널로 두 계정이 같이 올릴 때 두 번째는 다른 경로로) - 비우면 직접
         try:
@@ -621,11 +629,7 @@ def _account(body):
                 tgaccount.client_proxy_args(proxy)
             except tgaccount.TgError as e:
                 raise ApiError(400, str(e))
-        items = tgaccount.accounts()
-        for a in items:
-            if a["id"] == acc_id:
-                a["proxy"] = proxy
-        tgaccount.save_accounts(items)
+        tgaccount.edit_accounts(lambda items: _set_field(items, acc_id, "proxy", proxy))
         if acc_id in RUNNER.accounts:   # 다음 연결부터 새 경로로
             RUNNER.call(RUNNER.accounts[acc_id].close(), 15)
         _ACC_FAIL.pop(acc_id, None)
@@ -635,11 +639,11 @@ def _account(body):
             raise ApiError(400, "첫 계정은 뺄 수 없습니다 (로그아웃은 됩니다).")
         used = [r.get("section_title") or r.get("channel_title") or r["id"] for r in plex_to_tg.load_settings()["rules"] if r.get("tg") == acc_id]
         if not used:   # 다른 계정으로만 쓰던 규칙에서는 빼 준다
-            data = compat.load()
-            for r in (data.get("plex_to_tg") or {}).get("rules") or []:
-                if acc_id in (r.get("tg_alt") or []):
-                    r["tg_alt"] = [a for a in r["tg_alt"] if a != acc_id]
-            compat.save(data)
+            def _drop_alt(data):
+                for r in (data.get("plex_to_tg") or {}).get("rules") or []:
+                    if acc_id in (r.get("tg_alt") or []):
+                        r["tg_alt"] = [a for a in r["tg_alt"] if a != acc_id]
+            compat.update(_drop_alt)
         if used:
             raise ApiError(400, f"이 계정으로 올리는 규칙이 있습니다 ({', '.join(used[:3])}) - 규칙의 계정을 먼저 바꿔 주세요.")
         try:
@@ -648,7 +652,7 @@ def _account(body):
             log.info("텔레그램 계정 %s 로그아웃 실패 (목록에서는 뺌): %s", acc_id, e)
         RUNNER.accounts.pop(acc_id, None)
         _ACC_FAIL.pop(acc_id, None)
-        tgaccount.save_accounts([a for a in tgaccount.accounts() if a["id"] != acc_id])
+        tgaccount.edit_accounts(lambda items: [a for a in items if a["id"] != acc_id])
         return {"success": True}
     acc = RUNNER.get_account(acc_id)
     try:
@@ -656,14 +660,14 @@ def _account(body):
             api_id, api_hash = str(body.get("api_id") or "").strip(), str(body.get("api_hash") or "").strip()
             if not api_id.isdigit():
                 raise ApiError(400, "API ID는 숫자입니다 (my.telegram.org > API development tools).")
-            data = compat.load()
-            tg = data.setdefault("telegram", {})
-            tg["api_id"] = api_id
-            if api_hash:   # 비워 두면 저장된 값 그대로
-                tg["api_hash"] = api_hash
-            if not tg.get("api_hash"):
-                raise ApiError(400, "API Hash를 넣어 주세요.")
-            compat.save(data)
+            def _save_api(data):
+                tg = data.setdefault("telegram", {})
+                tg["api_id"] = api_id
+                if api_hash:   # 비워 두면 저장된 값 그대로
+                    tg["api_hash"] = api_hash
+                if not tg.get("api_hash"):
+                    raise ApiError(400, "API Hash를 넣어 주세요.")   # 저장하지 않는다
+            compat.update(_save_api)
             _ACC_FAIL.clear()
             for a in list(RUNNER.accounts.values()):   # 모든 계정이 새 API 값으로 다시 연결
                 RUNNER.call(a.close(), 15)
@@ -761,9 +765,8 @@ def _tv_post(path, body):
     tv = RUNNER.tv
     try:
         if path == "/api/tgup/tv/settings":
-            data = compat.load()
-            data["tv"] = tvrec.clean_settings(body, {r["id"] for r in tvrec.tv_rules()})
-            compat.save(data)
+            clean = tvrec.clean_settings(body, {r["id"] for r in tvrec.tv_rules()})
+            compat.update(lambda data: data.__setitem__("tv", clean))
             return _tv_state()
         if path == "/api/tgup/tv/rec":
             rec = RUNNER.call(_tv_rec(body), 120)
