@@ -180,3 +180,9 @@ textarea.input { resize: vertical; }
 .epg-status p { margin: 0.3rem 0; }
 .epg-ok { color: #3fb950; }
 .epg-status .error { color: #f85149; }
+/* 규칙 탭: [공통] [1. 채널] [2. 채널] … [+] */
+.rule-tabs { padding-bottom: 0.6rem; border-bottom: 1px solid var(--border); }
+.rule-tabs .rule-tab-off { opacity: 0.55; }
+.rule-tabs .rule-tab-add { padding: 0.3rem 0.65rem; }
+.rule-common { display: flex; flex-direction: column; gap: 0.75rem; }
+.rule-common > p { margin: 0; }
