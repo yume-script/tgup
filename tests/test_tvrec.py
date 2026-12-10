@@ -148,6 +148,31 @@ class RecorderTest(Base):
         self.assertFalse(any(x.get("series") == s["id"] for x in rec2.recs))
         self.assertTrue(asyncio.run(rec2.remove(r["id"])))
 
+    def test_series_ignores_episode_numbers(self):
+        """매회 녹화: "로멜리아 전기 (자막) (9회)"로 넣으면 회차 없는 것·다른 회차도 녹화, 자막 없는 것은 안 함"""
+        m = tvrec.series_match
+        kw = "로멜리아 전기 (자막) (9회)"
+        self.assertTrue(m(kw, "로멜리아 전기 (자막)"))
+        self.assertTrue(m(kw, "로멜리아 전기 (자막) (10회)"))
+        self.assertTrue(m(kw, "로멜리아 전기 (자막) 11화"))
+        self.assertFalse(m(kw, "로멜리아 전기 (더빙) (9회)"))
+        self.assertTrue(m("그것이 알고 싶다 (제1400회)", "그것이 알고 싶다"))
+        self.assertTrue(m("나 혼자 산다 E09", "나 혼자 산다 [EP.10]"))
+        self.assertTrue(m("1박 2일", "1박 2일 시즌4 (200회)"))   # (회차가 아닌 숫자는 그대로)
+        self.assertFalse(m("1박 2일", "2박 3일"))
+        self.assertEqual(tvrec.series_title(kw), "로멜리아 전기 (자막)")
+        self.assertEqual(tvrec.series_title("9회"), "9회")   # (다 빠지면 그대로)
+        now = time.time()
+        prog = [[int(now) + 600, int(now) + 2400, "로멜리아 전기 (자막)", ""],
+                [int(now) + 3600, int(now) + 5400, "로멜리아 전기 (자막) (10회)", ""],
+                [int(now) + 7200, int(now) + 9000, "로멜리아 전기 (더빙)", ""]]
+        rec = tvrec.Recorder(FakeGuide([self.ch], {self.ch["id"]: prog}))
+        s = rec.add_series(self.ch, kw, rule="")
+        self.assertEqual(s["keyword"], "로멜리아 전기 (자막)")
+        self.assertEqual(rec.add_series(self.ch, "로멜리아 전기 (자막) (10회)", rule="")["id"], s["id"])   # 같은 것
+        self.assertEqual(asyncio.run(rec.scan_series(now)), 2)
+        self.assertEqual(sorted(r["title"] for r in rec.recs), ["로멜리아 전기 (자막)", "로멜리아 전기 (자막) (10회)"])
+
     def test_missed_schedule_fails(self):
         now = time.time()
         rec = tvrec.Recorder(FakeGuide([self.ch]))

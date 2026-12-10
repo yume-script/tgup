@@ -788,9 +788,9 @@ def _tv_post(path, body):
         if path == "/api/tgup/tv/series":
             if body.get("delete"):
                 RUNNER.run(tv.remove_series, str(body.get("id") or ""))
-            else:
-                RUNNER.call(_tv_series(body), 300)
-            return _tv_state()
+                return _tv_state()
+            added = RUNNER.call(_tv_series(body), 300)   # (회차 표시를 뺀 제목으로 저장됨 - 화면에 보여 줌)
+            return {**_tv_state(), "added": added}
     except ValueError as e:
         raise ApiError(400, str(e))
     raise ApiError(404, "없는 주소입니다.")

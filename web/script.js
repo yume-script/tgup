@@ -302,6 +302,16 @@
             const chList = h('div', { class: 'send-list tv-chs' });
             const progBox = h('div', { class: 'send-list tv-progs' });
             const ruleArg = () => (recRule.value === '__default' ? undefined : recRule.value);
+            // 매회 녹화: 제목은 회차 표시((9회)·9화·E09 등)를 빼고 견준다 - "… (자막) (9회)"로 넣어도 "… (자막)"·"… (10회)" 모두 녹화
+            const addSeries = async (c, title) => {
+                const kw = prompt('매회 녹화할 프로그램 제목 (이 글자가 들어간 프로그램을 녹화 - 회차 표시는 빼고 봅니다)', title || '');
+                if (!kw || !kw.trim()) return;
+                try {
+                    const r = await post('api/tgup/tv/series', { ch_id: c.id, keyword: kw.trim(), rule: ruleArg() });
+                    toast(`매회 녹화를 더했습니다${r.added ? `: "${r.added.keyword}"` : ''} (회차 표시는 빼고 봅니다).`, 'success');
+                    renderTv(pane);
+                } catch (e) { toast(e.message, 'error', 6000); }
+            };
             const drawProgs = () => {
                 const c = chans.find((x) => x.id === tvState.ch);
                 chList.querySelectorAll('.tv-ch').forEach((b) => b.classList.toggle('is-on', b.dataset.id === tvState.ch));
@@ -314,11 +324,9 @@
                         try { await post('api/tgup/tv/rec', { ch_id: c.id, now: true, rule: ruleArg() }); toast('녹화를 시작했습니다.', 'success'); renderTv(pane); }
                         catch (e) { toast(e.message, 'error', 6000); }
                     } } }, icon('circle', 'tv-dot'), ' 지금 녹화'),
-                    h('button', { class: 'btn btn-sm', title: '제목에 이 글자가 들어간 프로그램을 이 채널에서 할 때마다 녹화', on: { click: async () => {
-                        const kw = prompt('매회 녹화할 프로그램 제목 (포함할 글자)', '');
-                        if (!kw || !kw.trim()) return;
-                        try { await post('api/tgup/tv/series', { ch_id: c.id, keyword: kw.trim(), rule: ruleArg() }); toast('매회 녹화를 더했습니다.', 'success'); renderTv(pane); }
-                        catch (e) { toast(e.message, 'error', 6000); }
+                    h('button', { class: 'btn btn-sm', title: '제목에 이 글자가 들어간 프로그램을 이 채널에서 할 때마다 녹화', on: { click: () => {
+                        const live = c.programmes.find((p) => p.start <= Date.now() / 1000 && Date.now() / 1000 < p.end);
+                        addSeries(c, live ? live.title : '');
                     } } }, icon('repeat'), ' 매회 녹화')));
                 if (!c.programmes.length) progBox.append(h('p', { class: 'muted', style: { padding: '0.7rem' }, text: '이 채널의 편성표가 없습니다 ([지금 녹화]는 됩니다 - 편성표 주소를 넣으면 예약도).' }));
                 let day = '';
@@ -331,6 +339,7 @@
                     progBox.append(h('div', { class: `send-row tv-prog${live ? ' is-now' : ''}`, title: p.desc || '' },
                         h('span', { class: 'tv-time', text: `${fmtHM(p.start)}~${fmtHM(p.end)}` }),
                         h('span', { class: 'send-name', text: p.title }),
+                        h('button', { class: 'btn btn-sm', title: '이 프로그램을 매회 녹화 (회차 표시는 빼고 제목으로)', on: { click: () => addSeries(c, p.title) } }, icon('repeat')),
                         booked ? h('span', { class: 'chip chip-rec', text: '녹화' })
                             : h('button', { class: 'btn btn-sm', title: live ? '지금 하는 프로그램 - 끝날 때까지 녹화' : '녹화 예약', on: { click: async () => {
                                 try {
