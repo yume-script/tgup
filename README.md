@@ -45,6 +45,13 @@ docker compose up -d --build
 
 Plex 원본을 바로 읽으려면 Plex가 보는 경로와 같은 경로로 마운트하세요 (다르면 `.env`의 `PLEX_PATH_MAP`).
 
+컨테이너는 root가 아니라 `PUID`:`PGID`(기본 `1000:1000`)로 돕니다. 시작할 때 `/data`와 `.env`의 소유자를 그 사용자로 맞추고
+(root로 쓰던 예전 데이터도 처음 한 번 바꿔 줌), `/dev/dri`(그래픽 인코딩)가 있으면 그 그룹을 더해 줍니다.
+- 마운트한 미디어·rclone 폴더를 그 사용자가 읽을 수 있어야 합니다. 호스트의 `rclone mount`에는 `--allow-other`를 주세요
+  (못 읽으면 시작 로그에 경고가 나옵니다). rclone 토큰 갱신을 저장하려면 `rclone.conf` 폴더도 그 사용자가 쓸 수 있어야 합니다.
+- 권한을 맞추기 어려우면 `PUID: 0`으로 예전처럼 root로 돌릴 수 있습니다.
+- rclone은 공식 이미지(`rclone/rclone`)의 정해진 버전에서 가져옵니다. 올리려면 `Dockerfile`의 `RCLONE_IMAGE`(태그와 다이제스트)를 바꿉니다.
+
 ## BOA에서 옮기기
 
 BOA 2.90부터 텔레그램 자동 올리기는 BOA에서 빠지고, BOA의 [텔레그램 자동 올리기] 메뉴는 이 프로그램 주소(BOA `.env`의 `TGUP_URL`)를 엽니다.
