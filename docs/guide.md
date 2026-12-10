@@ -62,7 +62,7 @@ Plex 라이브러리나 rclone 드라이브 폴더에 **새로 들어온 동영�
 ## 기능 자세히
 
 `/tgup` (사이드바 **텔레그램 자동 올리기**). [YMPlayer](https://github.com/yume-script/ym_player)의 **설정 > 자동 올리기**와 같은 기능이고 코드도 같습니다
-(`tgup/plex_to_tg.py`·`tgup/folder_watch.py`는 YMPlayer에서 `tools/sync_tgup_from_ymp.py`로 그대로 가져옴). YMPlayer 없이 이 프로그램만으로 쓸 수 있습니다.
+(YMPlayer에서 시작한 코드지만 자동 올리기 본체 `tgup/plex_to_tg.py`(+ `tgup/p2t/`)는 이제 이 프로그램에만 있습니다). YMPlayer 없이 이 프로그램만으로 쓸 수 있습니다.
 
 1. **텔레그램 계정**: my.telegram.org > API development tools에서 받은 API ID·API Hash를 넣고(또는 `.env`의 `TGUP_API_ID`/`TGUP_API_HASH`),
    전화번호 → 인증 코드(→ 2단계 비밀번호)로 로그인합니다. 봇이 아니라 **내 계정**으로 올리므로 한 파일 2GB(프리미엄 4GB)까지 올라가고,
