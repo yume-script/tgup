@@ -253,6 +253,33 @@ class Guide:
         return next((c for c in self.channels if want and iptv.normalize_name(c.get("name")) == want), None)
 
 
+# 매회 녹화: 회차 표시는 빼고 견준다 - "로멜리아 전기 (자막) (9회)"로 넣어도 "로멜리아 전기 (자막)"·"… (10회)"가 맞게
+_NUM = r"\d+(?:\s*[-~,]\s*\d+)?"
+_EP_RE = re.compile(
+    r"[(\[]\s*(?:제\s*)?" + _NUM + r"\s*(?:회|화|부|편)\s*[)\]]"          # (9회) [9화] (제9회) (9-10회) (1부)
+    r"|[(\[]\s*(?:ep?|episode)\.?\s*" + _NUM + r"\s*[)\]]"              # (E09) [EP.9]
+    r"|(?<![\w])(?:제\s*)?" + _NUM + r"\s*(?:회|화|부|편)(?![\w])"          # 9회 · 제9화 (괄호 없이)
+    r"|(?<![\w])(?:ep?|episode)\.?\s*" + _NUM + r"(?![\w])",              # E09 · EP.9
+    re.I)
+
+
+def series_title(title):
+    """회차 표시를 뺀 제목 (보여 주기용 - 앞뒤 공백 정리). 다 빠지면 그대로"""
+    t = re.sub(r"\s{2,}", " ", _EP_RE.sub(" ", str(title or ""))).strip()
+    return t or str(title or "").strip()
+
+
+def series_key(title):
+    """매회 녹화 견주기용: 회차 표시를 빼고 공백 없이 소문자로"""
+    return iptv.normalize_name(series_title(title))
+
+
+def series_match(keyword, title):
+    """편성표 제목에 매회 녹화 글자가 들어 있는지 (둘 다 회차 표시는 빼고)"""
+    kw = series_key(keyword)
+    return bool(kw) and kw in series_key(title)
+
+
 def public_channel(c):
     return {"id": str(c.get("id")), "name": c.get("name", ""), "logo": c.get("logo", ""), "group": c.get("group", ""),
             "chno": c.get("chno", ""), "mcast": bool(mcast_input(c.get("url"))), "alts": len(c.get("alts") or [])}
@@ -519,11 +546,11 @@ class Recorder:
 
     def add_series(self, ch, keyword, rule=None):
         self.ensure()
-        keyword = str(keyword or "").strip()[:100]
+        keyword = series_title(str(keyword or "").strip()[:100])   # (회차 표시는 빼고 저장 - "… (9회)" -> "…")
         if not keyword:
             raise ValueError("제목(포함할 글자)을 넣어 주세요.")
         for r in self.series:
-            if r["ch_id"] == str(ch["id"]) and iptv.normalize_name(r["keyword"]) == iptv.normalize_name(keyword):
+            if r["ch_id"] == str(ch["id"]) and series_key(r["keyword"]) == series_key(keyword):
                 return r
         s = {"id": secrets.token_hex(5), "ch_id": str(ch["id"]), "ch_name": ch.get("name", ""), "tvg_id": ch.get("tvg_id", ""),
              "logo": ch.get("logo", ""), "keyword": keyword, "rule": load_settings()["rule"] if rule is None else str(rule or ""),
@@ -676,10 +703,9 @@ class Recorder:
         added = 0
         for s in list(self.series):
             ch = {"id": s["ch_id"], "name": s["ch_name"], "tvg_id": s.get("tvg_id", ""), "logo": s.get("logo", "")}
-            kw = iptv.normalize_name(s["keyword"])
             for p in self.guide.programmes(ch):
                 start, stop, title = p[0], p[1] or p[0] + 3600, p[2]
-                if start <= now or start > now + RULE_AHEAD_SEC or kw not in iptv.normalize_name(title):
+                if start <= now or start > now + RULE_AHEAD_SEC or not series_match(s["keyword"], title):
                     continue
                 if any(r["ch_id"] == s["ch_id"] and r["start"] == start for r in self.recs):
                     continue
