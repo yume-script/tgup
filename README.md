@@ -94,10 +94,10 @@ Plex 감시(드라이브 변경 감시 FOR PLEX)는 BOA에 그대로 남습니�
 ```
 app.py                  진입점 (관리 화면 + 자동 올리기)
 core/                   실행 바탕 - config(.env), auth(로그인), web(웹 서버), mcp, plex(경로 바꾸기), memtrim
-tgup/                   자동 올리기 (BOA tgup/ 그대로 - service.py가 API, plex_to_tg.py가 본체)
+tgup/                   자동 올리기 (service.py가 API, plex_to_tg.py가 본체 - p2t/에 나눠 둠: common·caption·queue·poster·upload·send·media)
 web/                    화면 (index.html·script.js·style.css = BOA web/tgup, shell.js = 위쪽 바·설정)
 tools/migrate_from_boa.py   BOA에서 옮기기
-tools/sync_tgup_from_ymp.py YMPlayer의 자동 올리기 코드(plex_to_tg.py·folder_watch.py)를 다시 가져오기
+tools/sync_tgup_from_ymp.py YMPlayer의 folder_watch.py·iptv.py·cronexpr.py·epg2xml을 다시 가져오기 (plex_to_tg는 tgup이 원본)
 docs/guide.md           사용 안내 (텔레그램 계정·규칙·알림·진행 상태, 기능 자세히)
 tests/                  python -m pytest -q tests
 ```

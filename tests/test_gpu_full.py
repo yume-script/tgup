@@ -61,8 +61,8 @@ class GpuFullPlanTest(unittest.TestCase):
         fw._HW_OK.clear()
         fw._HW_OK["qsv"] = True
         st = m.clean_settings({"encoder": "qsv"})
-        orig = (m.load_settings, fw.pick_encoder)
-        m.load_settings = lambda: st
+        orig = (m.common.load_settings, fw.pick_encoder)
+        m.common.load_settings = lambda: st
         dev = self.dev
 
         async def pick(setting="auto", preset="superfast"):
@@ -82,7 +82,7 @@ class GpuFullPlanTest(unittest.TestCase):
         try:
             plan = asyncio.run(go())
         finally:
-            m.load_settings, fw.pick_encoder = orig
+            m.common.load_settings, fw.pick_encoder = orig
         self.assertEqual(runs, [True, False])                     # 그래픽 칩에서 모두 -> 예전 방식(h264_qsv)
         self.assertEqual(plan.encoder, "qsv")
         self.assertFalse(plan.gpu_full)

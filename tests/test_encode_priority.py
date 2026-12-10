@@ -25,9 +25,9 @@ class PriorityTest(unittest.TestCase):
         self.assertEqual(m.clean_settings({"encode_priority": "high"})["encode_priority"], "high")
         self.assertEqual(m.clean_settings({"encode_priority": "x"})["encode_priority"], "low")
         self.assertEqual((m.ENCODE_NICE["high"], m.ENCODE_IONICE["high"]), (0, 4))
-        old = m._encode_priority
-        self.addCleanup(setattr, m, "_encode_priority", old)
-        m._encode_priority = lambda: "high"
+        old = m.common._encode_priority
+        self.addCleanup(setattr, m.common, "_encode_priority", old)
+        m.common._encode_priority = lambda: "high"
         before = os.nice(0)
         pid = os.fork()
         if pid == 0:   # 자식에서 우선순위 그대로인지

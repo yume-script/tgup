@@ -163,9 +163,9 @@ class RelayTest(unittest.TestCase):
         m = self.m
         mir, st, world = self.make(relay="")
         saved = {"rules": [{**st["rules"][0], "relay_channel": "-9"}]}
-        orig = m.load_settings
-        m.load_settings = lambda: saved
-        self.addCleanup(setattr, m, "load_settings", orig)
+        orig = m.common.load_settings
+        m.common.load_settings = lambda: saved
+        self.addCleanup(setattr, m.common, "load_settings", orig)
         asyncio.run(mir.run_queue(st))
         self.assertTrue(world["posts"].get("-9"))
 

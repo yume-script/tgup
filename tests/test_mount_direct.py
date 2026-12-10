@@ -62,7 +62,7 @@ class MountDirectTest(unittest.TestCase):
         st = m.clean_settings({"mount_direct": mount_direct, "rules": [
             {"id": "f1", "kind": "folder", "folder": root, "tg": "tg", "channel": "-100", "wait_subs": False, "burn_subs": False, "height": 720}]})
         rule = st["rules"][0]
-        orig_net, orig_load = folder_watch.on_network_drive, m.load_settings
+        orig_net, orig_load = folder_watch.on_network_drive, m.common.load_settings
         orig_bring, orig_enc = m.Mirror._bring_local_safe, m.Mirror._encode_burn
         orig_du = m.shutil.disk_usage
         size = os.path.getsize(os.path.join(root, name))
@@ -71,7 +71,7 @@ class MountDirectTest(unittest.TestCase):
         if free is not None:   # 임시 폴더에 남은 자리 (원본의 몇 배)
             m.shutil.disk_usage = lambda p: types.SimpleNamespace(total=0, used=0, free=int(m.SPACE_MARGIN + size * free))
         folder_watch.on_network_drive = lambda p, *a, **k: str(p).startswith(root)   # 이 폴더를 rclone 마운트로 친다
-        m.load_settings = lambda: st
+        m.common.load_settings = lambda: st
 
         async def bring(self, src, subs, tmp, title, kind="video", **kw):
             copies.append(src)
@@ -97,7 +97,7 @@ class MountDirectTest(unittest.TestCase):
         try:
             note = asyncio.run(run())
         finally:
-            folder_watch.on_network_drive, m.load_settings = orig_net, orig_load
+            folder_watch.on_network_drive, m.common.load_settings = orig_net, orig_load
             m.Mirror._bring_local_safe, m.Mirror._encode_burn = orig_bring, orig_enc
             m.shutil.disk_usage = orig_du
             shutil.rmtree(root, ignore_errors=True)
