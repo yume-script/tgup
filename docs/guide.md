@@ -156,5 +156,5 @@ Plex 라이브러리나 rclone 드라이브 폴더에 **새로 들어온 동영�
   sudo apt install -y ffmpeg                   # 인코딩·나눠 올리기 (없을 때만)
   sudo systemctl restart bookoasis_assistant
   ```
-  (도커는 이미지를 다시 만들면 됩니다: `git pull && docker compose up -d --build`)
+  (도커는 이미지를 다시 만들면 됩니다: `git pull && docker compose up -d --build`. 2.5.5부터 컨테이너는 root가 아니라 `PUID`:`PGID`(기본 1000:1000)로 돕니다 - README "설치 (도커)" 참고)
 - YMPlayer에서 같은 계정·채널로 이미 자동 올리기를 쓰고 있다면 한쪽에서만 켜세요(올린 기록을 따로 가지므로 둘 다 켜면 두 번 올라갑니다).
