@@ -340,6 +340,8 @@ def clean_settings(raw):
                 # 구글 드라이브에서 바로 재생되는 영상(MP4·H.264 8비트·소리 AAC/MP3)은 올리지 않는다 - YMPlayer [드라이브에서 바로 재생]으로
                 # 보면 되니 인코딩·업로드를 아낀다 (그 밖의 영상만 인코딩해 올림). 파일 골라 보내기는 이 설정과 상관없이 올림
                 "skip_cloud": bool(r.get("skip_cloud", False)),
+                # 원본 삭제: 다 올린 뒤 원본 파일(Plex·폴더·음악 규칙)을 지운다 - 기본은 지우지 않음. 올려 보기·건너뜀·실패는 지우지 않는다
+                "delete_src": bool(r.get("delete_src", False)),
                 # 폴더 규칙 (rclone 드라이브 등): kind "folder", folder = 절대 경로 또는 rclone "원격:경로"
                 "kind": "folder" if r.get("kind") in ("folder", "music", "youtube", "tv") else "plex",
                 "folder": str(r.get("folder") or "").strip()[:500],
@@ -372,6 +374,8 @@ def clean_settings(raw):
             rule["wait_subs"], rule["burn_subs"] = False, False
         if rule["media"] != "video":   # (드라이브 바로 재생 제외는 Plex·폴더 영상 규칙만)
             rule["skip_cloud"] = False
+        if rule["media"] in ("youtube", "tv"):   # (받은·녹화한 파일은 원래 다 올리면 지운다 - 원본 삭제는 Plex·폴더·음악 규칙만)
+            rule["delete_src"] = False
         if rule["media"] == "tv":   # 폴더는 이 서버 안 (다 녹화한 파일이 올리기를 기다리는 곳), 자막은 기다리지 않음
             rule["folder"] = tvrec.rule_folder(rule["id"])
             rule["wait_subs"], rule["upload_existing"], rule["burn_subs"] = False, False, False

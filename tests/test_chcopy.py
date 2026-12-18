@@ -153,7 +153,7 @@ class CopyTest(unittest.TestCase):
         self.assertEqual(page["items"][-1]["name"], "m56")                          # 파일 이름 없으면 캡션 첫 줄
         self.assertEqual(page["next"], 56)
         page2 = asyncio.run(cp.files("tg", "@srcchan", "video", page["next"], limit=100))
-        self.assertEqual(page2["items"][-2:], [{"id": 4, "name": "4.mkv", "size": 0, "date": 0, "album": 0}, page2["items"][-1]])
+        self.assertEqual(page2["items"][-2:], [{"id": 4, "name": "4.mkv", "size": 0, "date": 0, "album": 0, "thumb": False}, page2["items"][-1]])
         self.assertEqual((page2["items"][-1]["id"], page2["next"]), (2, 0))
         with self.assertRaises(ValueError):
             cp.add({"account": "tg", "src": "@srcchan", "dst": "-100777", "range": "pick", "ids": []})
@@ -164,6 +164,36 @@ class CopyTest(unittest.TestCase):
         pub = chcopy.public(job)
         self.assertEqual((pub["count"], pub["percent"]), (4, 100))
         self.assertNotIn("ids", pub)
+
+    def test_thumb(self):
+        PhotoSize = type("PhotoSize", (), {})
+        PhotoStrippedSize = type("PhotoStrippedSize", (), {})
+
+        def size(cls, w):
+            x = cls()
+            x.w = w
+            return x
+        small, mid, big = size(PhotoSize, 90), size(PhotoSize, 320), size(PhotoSize, 1280)
+        self.msgs[1].document.thumbs = [size(PhotoStrippedSize, 0), small, big, mid]   # 영상 #2: 320px에 가까운 것
+        self.assertIs(chcopy.thumb_size(self.msgs[1]), mid)
+        self.assertIsNone(chcopy.thumb_size(self.msgs[3]))                           # mkv #4: 미리보기 없음
+        calls = []
+
+        async def download_media(m, file=None, thumb=None):
+            calls.append((m.id, thumb))
+            return b"JPEG"
+        self.client.download_media = download_media
+        cp = chcopy.Copier(lambda a: Acc(self.client))
+        page = asyncio.run(cp.files("tg", "@srcchan", "video", 5, limit=10))
+        self.assertEqual({f["id"]: f["thumb"] for f in page["items"]}, {4: False, 2: True})
+        self.assertEqual(asyncio.run(cp.thumb("tg", "@srcchan", 2)), b"JPEG")
+        self.assertEqual(asyncio.run(cp.thumb("tg", "@srcchan", 2)), b"JPEG")       # 두 번째는 디스크에서
+        self.assertEqual(calls, [(2, mid)])
+        self.assertIsNone(asyncio.run(cp.thumb("tg", "@srcchan", 4)))
+        cp2 = chcopy.Copier(lambda a: Acc(self.client))                              # 목록 없이 (다시 시작 뒤) - 텔레그램에서 메시지를 받아서
+        os.remove(os.path.join(compat.DATA_DIR, "chcopy_thumbs", "99_2.jpg"))
+        self.assertEqual(asyncio.run(cp2.thumb("tg", "@srcchan", 2)), b"JPEG")
+        self.assertEqual(len(calls), 2)
 
     def test_flood_wait_then_continue(self):
         self.client.flood = 1

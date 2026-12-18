@@ -539,6 +539,21 @@ async def fetch(folder, key, dest, progress=None):
         raise FolderError(f"rclone으로 받지 못했습니다: {err.decode('utf-8', 'replace').strip()[-300:]}")
 
 
+async def delete_source(folder, key):
+    """규칙의 [원본 삭제]: 다 올린 원본 파일 하나를 지운다 (이 컴퓨터 폴더는 os.remove, rclone 원격은 rclone deletefile)"""
+    if is_remote(folder):
+        if not rclone_path():
+            raise FolderError("서버에 rclone이 없습니다.")
+        code, _out, err = await _run(*rclone_cmd("deletefile", "--", _join_remote(folder, key)), timeout=120)
+        if code != 0:
+            raise FolderError(f"rclone으로 지우지 못했습니다: {err.strip()[-300:]}")
+        return
+    path = local_path(folder, key)
+    if not os.path.isfile(path):
+        raise FolderError("파일이 없습니다 (이미 지워졌거나 옮겨짐).")
+    await asyncio.to_thread(os.remove, path)
+
+
 async def fetch_head(folder, key, dest, count=32 * 1024 * 1024, size=0):
     """원격 파일의 앞부분만 (안에 든 자막 트랙을 ffprobe로 보려고 - mkv는 트랙 정보가 앞에 있다).
     size(파일 크기)를 알면 끝부분도 받아 원래 자리에 둔 빈칸 많은(sparse) 파일로 - 트랙 정보(moov)가 끝에 있는 mp4도 읽힌다"""

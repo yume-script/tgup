@@ -143,6 +143,8 @@ textarea.input { resize: vertical; }
 /* 채널 복사 - 파일 골라서 */
 .copy-files { max-height: 45vh; margin: 0.5rem 0; }
 .copy-files .send-row { user-select: none; }
+.copy-thumb { flex: none; width: 96px; height: 54px; object-fit: cover; border-radius: 4px; background: var(--border); }
+.copy-thumb-none { display: inline-flex; align-items: center; justify-content: center; opacity: 0.5; }
 /* 진행 중 항목: 지금 하는 일 / 진행률·남은 시간 / 시작 / 공정별 시간을 한 줄에 하나씩 */
 .mirror-note.mirror-lines { white-space: pre-line; overflow: visible; text-overflow: clip; line-height: 1.55; }
 .mirror-note.mirror-lines .mirror-actions { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.35rem; white-space: normal; }
