@@ -29,6 +29,8 @@ KEEP_JOBS = 50
 FILES_PAGE = 300      # 파일 고르기 목록 한 쪽
 PICK_MAX = 5000       # 한 작업에 고를 수 있는 수
 ACTIVE = ("waiting", "running", "flood")
+THUMB_KEEP = 3000     # 파일 고르기 미리보기 그림을 디스크에 몇 개까지 남길지 (넘으면 오래된 것부터 지움)
+THUMB_PAR = 4         # 미리보기 그림을 한 번에 몇 개까지 받을지
 
 
 def _path():
@@ -113,6 +115,34 @@ def item_name(msg):
     return f"{kind} #{msg.id}"
 
 
+def thumb_size(msg):
+    """목록 미리보기에 쓸 그림 크기 (영상·파일은 텔레그램이 만든 미리보기, 사진은 작은 크기 - 320px에 가까운 것). 없으면 None"""
+    doc, photo = getattr(msg, "document", None), getattr(msg, "photo", None)
+    sizes = getattr(doc, "thumbs", None) if doc else getattr(photo, "sizes", None) if photo else None
+    sizes = [s for s in sizes or [] if int(getattr(s, "w", 0) or 0) > 0
+             and type(s).__name__ in ("PhotoSize", "PhotoCachedSize", "PhotoSizeProgressive")]
+    return min(sizes, key=lambda s: abs(int(s.w) - 320)) if sizes else None
+
+
+def _thumb_dir():
+    return os.path.join(compat.DATA_DIR, "chcopy_thumbs")
+
+
+def _prune_thumbs(keep=THUMB_KEEP):
+    try:
+        files = [e for e in os.scandir(_thumb_dir()) if e.is_file()]
+    except OSError:
+        return
+    if len(files) <= keep:
+        return
+    files.sort(key=lambda e: e.stat().st_mtime)
+    for e in files[:len(files) - keep]:
+        try:
+            os.remove(e.path)
+        except OSError:
+            pass
+
+
 def _error_text(e):
     name = type(e).__name__
     if isinstance(e, tgaccount.TgError):
@@ -138,6 +168,9 @@ class Copier:
         self._wake = asyncio.Event()
         self._task = None               # 지금 도는 작업의 태스크
         self._cur = None
+        self._ents = {}                 # (계정, 원본) -> 채널 (파일 고르기 미리보기 그림마다 다시 찾지 않게)
+        self._msgs = {}                 # (채널 id, 메시지 id) -> 목록에서 받은 메시지 (미리보기 그림 받기용)
+        self._thumb_sem = None
 
     def _save(self):
         save_jobs(self.jobs)
@@ -191,6 +224,9 @@ class Copier:
             raise
         except Exception as e:  # noqa: BLE001
             raise ValueError(_error_text(e)) from None
+        self._ents[(str(account), str(src))] = ent
+        if len(self._msgs) > THUMB_KEEP:   # (오래 받아 둔 메시지는 버린다 - 다시 필요하면 텔레그램에서)
+            self._msgs = dict(list(self._msgs.items())[-THUMB_KEEP // 2:])
         kind = kind if kind in KINDS else "video"
         items, last, scanned = [], 0, 0
         async for msg in client.iter_messages(ent, offset_id=int(offset_id or 0)):
@@ -198,14 +234,56 @@ class Copier:
             if matches(msg, kind):
                 doc = getattr(msg, "document", None)
                 date = getattr(msg, "date", None)
+                has_thumb = thumb_size(msg) is not None
+                if has_thumb:
+                    self._msgs[(int(ent.id), int(msg.id))] = msg
                 items.append({"id": int(msg.id), "name": item_name(msg), "size": int(getattr(doc, "size", 0) or 0) if doc else 0,
-                              "date": int(date.timestamp()) if date else 0, "album": int(getattr(msg, "grouped_id", 0) or 0)})
+                              "date": int(date.timestamp()) if date else 0, "album": int(getattr(msg, "grouped_id", 0) or 0),
+                              "thumb": has_thumb})
                 if len(items) >= limit:
                     break
             if scanned >= limit * 20:   # 고를 것이 드문 채널: 너무 오래 훑지 않게 (다음 쪽에서 이어서)
                 break
         more = bool(last) and (len(items) >= limit or scanned >= limit * 20) and last > 1
         return {"items": items, "next": last if more else 0}
+
+    async def thumb(self, account, src, msg_id):
+        """파일 고르기 목록의 미리보기 그림 (JPEG bytes, 없으면 None) - 한 번 받은 것은 디스크에 두고 다시 씀"""
+        msg_id = int(msg_id)
+        acc = self.tg_for(account)
+        client = await acc.authorized_client()
+        ent = self._ents.get((str(account), str(src)))
+        if ent is None:
+            try:
+                ent = await self._source(acc, client, src)
+            except ValueError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                raise ValueError(_error_text(e)) from None
+            self._ents[(str(account), str(src))] = ent
+        path = os.path.join(_thumb_dir(), f"{int(ent.id)}_{msg_id}.jpg")
+        if os.path.isfile(path):
+            with open(path, "rb") as f:
+                return f.read()
+        if self._thumb_sem is None:
+            self._thumb_sem = asyncio.Semaphore(THUMB_PAR)
+        async with self._thumb_sem:
+            msg = self._msgs.get((int(ent.id), msg_id))
+            if msg is None:
+                got = await client.get_messages(ent, ids=[msg_id])
+                msg = (got or [None])[0]
+            size = thumb_size(msg) if msg is not None else None
+            if size is None:
+                return None
+            data = await client.download_media(msg, file=bytes, thumb=size)
+        if not data:
+            return None
+        os.makedirs(_thumb_dir(), exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+        _prune_thumbs()
+        return data
 
     def add(self, body):
         """복사 작업 더하기 -> job"""

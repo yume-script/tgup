@@ -798,7 +798,13 @@
                     if (on) copyState.picked.set(f.id, f.name); else copyState.picked.delete(f.id);
                     lastClick = i; syncPick();
                 });
-                fileList.append(h('label', { class: 'send-row' }, cb,
+                // 미리보기 그림 (영상·파일의 텔레그램 미리보기, 사진은 작은 크기) - 화면에 보일 때만 받는다
+                const thumb = f.thumb
+                    ? h('img', { class: 'copy-thumb', loading: 'lazy', decoding: 'async', alt: '',
+                        src: `api/tgup/copy/thumb?${new URLSearchParams({ account: accSel.value, src: srcValue(), id: f.id })}`,
+                        on: { error: (e) => e.target.replaceWith(h('span', { class: 'copy-thumb copy-thumb-none' }, icon('image'))) } })
+                    : h('span', { class: 'copy-thumb copy-thumb-none' }, icon('file'));
+                fileList.append(h('label', { class: 'send-row' }, cb, thumb,
                     h('span', { class: 'send-name', text: f.name, title: `#${f.id}` }),
                     h('span', { class: 'muted', text: `${f.size ? fmtBytes(f.size) : ''}${f.date ? ` · ${new Date(f.date * 1000).toLocaleDateString()}` : ''}` })));
             });
@@ -1205,6 +1211,13 @@
             const cloudIn = h('input', { type: 'checkbox', checked: !!r.skip_cloud });
             const cloudRow = h('label', { class: 'check', title: 'MP4(H.264 8비트, 소리 AAC·MP3)는 YMPlayer의 [드라이브에서 바로 재생]으로 보면 되니 인코딩·업로드를 건너뜁니다. 파일 골라 보내기는 이 설정과 상관없이 올립니다.' },
                 cloudIn, ' 드라이브에서 바로 재생되는 영상(MP4·H.264)은 올리지 않음 - 그 밖의 영상만 인코딩해 올림');
+            // 원본 삭제: 다 올린 뒤 원본 파일을 지운다 (기본은 지우지 않음, Plex·폴더·음악 규칙만)
+            const delSrcIn = h('input', { type: 'checkbox', checked: !!r.delete_src });
+            const delSrcRow = h('label', { class: 'check', title: '텔레그램에 다 올린 뒤에만 지웁니다 (건너뜀·실패·[가장 최근 것 하나 올려 보기]는 지우지 않음). rclone 원격은 rclone deletefile로, Plex는 이 서버에서 보이는 파일 경로로 지웁니다. 되돌릴 수 없습니다.' },
+                delSrcIn, ' 원본 삭제 - 다 올리면 원본 파일을 지움 (되돌릴 수 없음)');
+            delSrcIn.addEventListener('change', () => {
+                if (delSrcIn.checked && !confirm('다 올린 원본 파일을 지웁니다 (휴지통 없이, 되돌릴 수 없음). 켤까요? (저장해야 반영됩니다)')) delSrcIn.checked = false;
+            });
             const minIn = h('input', { class: 'input mirror-days', type: 'number', min: '0', max: '525600', step: '10',
                 value: String(r.wait_min ?? (r.wait_hours !== undefined ? r.wait_hours * 60 : 720)) });
             // 같이 올릴 다른 계정 (놀고 있는 계정이 가져가고, 한 계정에 문제가 생기면 다른 계정이 이어 올림)
@@ -1314,6 +1327,7 @@
                 test.classList.toggle('hidden', yt);
                 existRow.classList.toggle('hidden', !music);
                 cloudRow.classList.toggle('hidden', music || yt);   // (Plex·폴더 영상 규칙만)
+                delSrcRow.classList.toggle('hidden', yt);   // (유튜브·TV는 받은·녹화한 파일을 원래 지움)
                 plexField.classList.toggle('hidden', folder || yt);
                 folderField.classList.toggle('hidden', !folder);
                 capHint.textContent = tv ? '{name} 프로그램 제목 · {channel} 채널 · {date} 방송 날 · {time} 시작 시각 · {summary} 설명 (편성표)'
@@ -1360,7 +1374,7 @@
             const card = h('div', { class: 'mirror-rule' },
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, enabledIn, ' 켜기'), kindSel),
                 h('div', { class: 'row-2 mirror-pick' }, plexField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
-                musicNote, ytNote, tvNote, existRow, heightRow, cloudRow,
+                musicNote, ytNote, tvNote, existRow, heightRow, cloudRow, delSrcRow,
                 altField, relayField,
                 modeRow, capRow,
                 h('div', { class: 'toolbar' }, test, del));
@@ -1371,7 +1385,7 @@
                     height: Number(heightSel.value), plex, section, section_title: ((plexSel.selectedOptions[0] || {}).dataset || {}).name || '',
                     tg: baseAcc(), tg_auto: accSel.value === 'auto', channel: chSel.value, channel_title: ((chSel.selectedOptions[0] || {}).dataset || {}).name || '', caption: capIn.value,
                     wait_subs: modeWait.checked, wait_min: Math.max(0, Math.round(Number(minIn.value) || 0)),
-                    burn_subs: burnIn.checked, skip_cloud: cloudIn.checked,
+                    burn_subs: burnIn.checked, skip_cloud: cloudIn.checked, delete_src: delSrcIn.checked,
                     tg_alt: Object.entries(altChecks).filter(([, c]) => c.checked).map(([k]) => k), upload_existing: existIn.checked,
                     relay_channels: Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k]) => k),
                     relay_titles: Object.fromEntries(Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k, x]) => [k, x.title])) };

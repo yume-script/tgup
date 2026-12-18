@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """자동 올리기 Mirror - 항목 하나 올리기: Plex·폴더·유튜브·TV·음악 (tgup/plex_to_tg.py에서 나눔)"""
+import asyncio
 import hashlib
 import os
 import re
@@ -54,6 +55,26 @@ class MirrorUpload:
             gb = 2
         self._gb_cache[tg_id] = (time.time(), gb)
         return gb
+
+    async def _delete_src(self, rule, folder="", key="", path=None):
+        """규칙의 [원본 삭제]: 다 올린 뒤 원본 파일을 지운다 -> 기록에 붙일 말 (""이면 지우는 설정이 아님).
+        path를 주면 이 서버의 파일(Plex), 아니면 폴더 규칙의 folder/key (rclone 원격이면 rclone으로).
+        [가장 최근 것 하나 올려 보기]는 지우지 않는다 (test 인자는 다시 올리기·지금 올리기에도 켜져서 큐 항목의 test로 본다)"""
+        if not rule.get("delete_src") or (self._job or {}).get("test"):
+            return ""
+        what = path if path is not None else key
+        try:
+            if path is not None:
+                if not path or not os.path.isfile(path):
+                    raise FileNotFoundError("이 서버에서 원본 파일을 찾지 못함 (Plex 경로를 이 서버에서 볼 수 없음)")
+                await asyncio.to_thread(os.remove, path)
+            else:
+                await folder_watch.delete_source(folder, key)
+        except Exception as e:  # noqa: BLE001 - 올리기는 끝났으니 실패로 치지 않고 기록에만
+            log.warning("자동 올리기: 원본을 지우지 못했습니다 (%s): %s", what, e)
+            return f"원본을 지우지 못함 ({e})"
+        log.info("자동 올리기: 원본을 지웠습니다 - %s", what)
+        return "원본 지움"
 
     async def upload(self, rule, key, max_gb, test=False):
         if rule.get("kind") == "folder" and rule.get("media") == "youtube":
@@ -272,6 +293,9 @@ class MirrorUpload:
             notes.append("자막 없음")
         if mount_note:
             notes.insert(0, mount_note)
+        gone = await self._delete_src(rule, path=local_file)
+        if gone:
+            notes.append(gone)
         return ", ".join(notes)
 
     async def upload_file(self, rule, key, max_gb, test=False, extra_fields=None):
@@ -440,6 +464,10 @@ class MirrorUpload:
             notes.append(f"임시 채널을 거쳐 올림 (계정 {(_LANE.get() or self._main).relay_used})")
         if mount_note:
             notes.insert(0, mount_note)
+        if not extra_fields:   # (유튜브·TV는 받은·녹화한 파일을 따로 지운다)
+            gone = await self._delete_src(rule, folder, key)
+            if gone:
+                notes.append(gone)
         return ", ".join(notes)
 
     async def add_youtube(self, rule_id, urls, again=False):
@@ -645,4 +673,7 @@ class MirrorUpload:
         notes.insert(0, "태그: " + (", ".join(known) if known else "없음 (폴더 이름으로)"))
         if thumb:
             notes.append("앨범 아트")
+        gone = await self._delete_src(rule, folder, key)
+        if gone:
+            notes.append(gone)
         return ", ".join(notes)
