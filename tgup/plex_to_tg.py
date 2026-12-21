@@ -394,13 +394,15 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
         st = st or common.load_settings()
         errors = []
         # 1) 바깥(폴더·Plex)에서 목록부터 받는다 - 받는 동안 올리는 줄이 상태 파일을 고칠 수 있어서, 상태는 다 받은 뒤에 한 번에 읽고 쓴다
-        got = {}
+        got, doubt = {}, {}
         for rule in st["rules"]:
             if not rule["enabled"] or rule.get("media") in ("youtube", "tv"):   # 유튜브·TV 녹화 규칙은 넣어 줄 때만 (폴더를 보지 않음)
                 continue
             try:
                 got[rule["id"]] = (await folder_watch.scan(rule["folder"], rule_exts(rule)) if rule["kind"] == "folder"
                                    else await self._recent(rule))
+                if rule["kind"] == "folder" and not got[rule["id"]]:
+                    doubt[rule["id"]] = await folder_watch.empty_doubt(rule["folder"])
             except folder_watch.FolderError as e:   # 이 폴더만 못 봄 - 다른 규칙은 계속
                 errors.append(f"{rule['section_title']}: {e}")
             except Exception as e:
@@ -417,11 +419,12 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             if rule["kind"] == "folder":
                 files = got[rule["id"]]
                 if "baseline" not in rs:      # 처음: 지금 있는 파일은 올리지 않는다 (이름을 기억해 둠)
-                    if not files:
-                        # 비어 보이면 기준을 잡지 않는다 - 마운트가 아직 안 붙었거나 목록을 못 받은 것일 수 있고, 빈 기준을 잡으면
-                        # 다음 확인 때 폴더 전체가 '새 파일'로 줄에 들어간다. 정말 빈 폴더면 첫 파일이 생길 때 기준을 잡는다
-                        errors.append(f"{rule['section_title']}: 폴더가 비어 보여 아직 기준을 잡지 않았습니다 (마운트·경로 확인)")
+                    if not files and doubt.get(rule["id"]):
+                        # 마운트가 빠졌거나 폴더를 못 읽은 것 같으면 기준을 미룬다 - 빈 기준을 잡으면 드라이브가 다시 붙을 때
+                        # 폴더 전체가 '새 파일'로 줄에 들어간다
+                        errors.append(f"{rule['section_title']}: {doubt[rule['id']]} - 아직 기준을 잡지 않았습니다")
                         continue
+                    # 제대로 읽은 빈 폴더면 빈 기준을 잡는다 - 그래야 처음 들어온 파일이 기존 파일로 묻히지 않고 줄에 들어간다
                     rs["baseline"] = int(time.time())
                     if rule.get("upload_existing"):   # 음악 규칙: 지금 있는 곡도 올린다 (줄에는 아래에서)
                         rs["known"], rs["sigs"] = [], []

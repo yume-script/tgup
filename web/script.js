@@ -1289,6 +1289,7 @@
                 try { const t = await post('api/tgup/test', { rule: row.id }); toast(`"${t.title}"을(를) 올리기 시작합니다. 진행 상태에서 보세요.`); }
                 catch (e) { toast(e.message, 'error', 6000); }
             } } }, icon('paper-plane'), ' 가장 최근 것 하나 올려 보기');
+            const testNote = h('span', { class: 'muted', text: '테스트 업로드는 원본을 삭제하지 않습니다' });
             const del = h('button', { class: 'btn btn-sm', on: { click: () => {
                 if (!confirm(`규칙 "${row.label().text}"을(를) 지울까요? (저장해야 반영됩니다)`)) return;
                 const i = rows.indexOf(row);
@@ -1328,6 +1329,7 @@
                 existRow.classList.toggle('hidden', !music);
                 cloudRow.classList.toggle('hidden', music || yt);   // (Plex·폴더 영상 규칙만)
                 delSrcRow.classList.toggle('hidden', yt);   // (유튜브·TV는 받은·녹화한 파일을 원래 지움)
+                testNote.classList.toggle('hidden', yt);
                 plexField.classList.toggle('hidden', folder || yt);
                 folderField.classList.toggle('hidden', !folder);
                 capHint.textContent = tv ? '{name} 프로그램 제목 · {channel} 채널 · {date} 방송 날 · {time} 시작 시각 · {summary} 설명 (편성표)'
@@ -1377,7 +1379,7 @@
                 musicNote, ytNote, tvNote, existRow, heightRow, cloudRow, delSrcRow,
                 altField, relayField,
                 modeRow, capRow,
-                h('div', { class: 'toolbar' }, test, del));
+                h('div', { class: 'toolbar' }, test, testNote, del));
             syncKind();
             const row = { id: r.id, get: () => {
                 const [plex, section] = plexSel.value.split('|');
