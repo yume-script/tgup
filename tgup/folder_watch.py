@@ -407,6 +407,59 @@ def _scan_local(folder, exts=None):
     return out
 
 
+# 드라이브를 붙이는 자리 - 이 아래의 텅 빈 폴더가 루트(/) 파일 시스템에 있으면 마운트가 빠진 것일 수 있다
+MOUNT_ROOTS = ("/mnt/", "/media/", "/run/media/", "/Volumes/")
+
+
+def _mount_point(path, mounts_file="/proc/mounts"):
+    """path가 들어 있는 마운트 위치 (/proc/mounts에서 가장 길게 맞는 것, 못 읽으면 os.path.ismount로 위로 올라가며)"""
+    best = ""
+    try:
+        with open(mounts_file, encoding="utf-8", errors="replace") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = None
+    if lines is not None:
+        for line in lines:
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            mnt = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[1])
+            if (path == mnt or path.startswith(mnt.rstrip("/") + "/")) and len(mnt) > len(best):
+                best = mnt
+        return best or "/"
+    p = path
+    while p and not os.path.ismount(p):
+        up = os.path.dirname(p)
+        if up == p:
+            break
+        p = up
+    return p or "/"
+
+
+def _empty_doubt_local(folder, mounts_file="/proc/mounts"):
+    folder = str(folder)
+    try:
+        names = os.listdir(folder)
+    except OSError as e:
+        return f"폴더를 읽지 못했습니다 ({e.strerror or e})"
+    if names or os.name == "nt":   # 하위 폴더·다른 파일이 보이면 제대로 읽은 것 (윈도우는 드라이브가 빠지면 폴더가 없어짐)
+        return ""
+    real = _real(folder)
+    if real.startswith(MOUNT_ROOTS) and _mount_point(real, mounts_file) == "/":
+        return "폴더가 텅 비어 있고 드라이브가 붙어 있지 않은 것 같습니다 (마운트 확인)"
+    return ""
+
+
+async def empty_doubt(folder, mounts_file="/proc/mounts"):
+    """scan()이 동영상 0개를 돌려준 폴더를 '정말 빈 폴더'로 믿어도 되는지. 믿으면 "", 못 믿으면 까닭.
+    rclone 원격은 scan()이 성공했으면 목록을 제대로 받은 것이다 (없는 경로·연결 실패는 FolderError).
+    이 컴퓨터의 폴더는 열어 볼 수 있어야 하고, /mnt 같은 자리의 텅 빈 폴더가 드라이브 없이 루트에 있으면 못 믿는다"""
+    if is_remote(folder):
+        return ""
+    return await asyncio.to_thread(_empty_doubt_local, folder, mounts_file)
+
+
 def _parse_time(v):
     """rclone 시각 "2026-11-10T01:02:03.123456789+09:00" / "...Z" -> 유닉스 초 (못 읽으면 0)"""
     from datetime import datetime, timezone
