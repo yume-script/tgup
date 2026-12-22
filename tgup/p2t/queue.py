@@ -9,7 +9,7 @@ from . import common
 from .common import (
     ENCODE_BACKLOG, FLOOD_ERRORS, GIVE_UP, KEEP_DONE, Lane, MAX_TRIES, RETRY_AFTER, SOURCE_LOG_SEC, SOURCE_RETRY_SEC,
     SkipEncode, UPLOAD_GAP_SEC, Waiting, _LANE, _all_accounts, account_problem, drive_of, drop_shot, enc_cache_drop,
-    in_hours, load_state, log, save_state, source_offline,
+    in_hours, load_state, log, save_state, source_offline, village_hold,
 )
 from .caption import trim_history
 
@@ -34,7 +34,8 @@ class MirrorQueue:
             while True:
                 if not in_hours(st["hours"]):   # 정한 시간대가 끝나면 남은 것은 다음 시간대에
                     self.off_hours = st["hours"]
-                if in_hours(st["hours"]) and self._takeable(rules):
+                # 서버 마을이 '새 작업 멈춤'(4단계 이상)이면 새 줄을 띄우지 않는다 - 돌던 줄은 마친다
+                if in_hours(st["hours"]) and not village_hold() and self._takeable(rules):
                     # 일하는 줄(인코딩 차례를 기다리는 줄은 빼고)이 작업 줄 수보다 적으면 더 띄운다 - 기다리는 줄은 ENCODE_BACKLOG개까지 더
                     base = self._worker_count(st)
                     for n in range(base + ENCODE_BACKLOG):
