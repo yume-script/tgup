@@ -573,6 +573,27 @@ def in_hours(hours, now=None):
     return a <= h < b if a < b else (h >= a or h < b)
 
 
+# 서버 마을(proxmox-village)의 경보 단계 - 호스트가 이 파일에 0~5를 써 준다. 이 단계 이상이면
+# 새 올리기 작업을 시작하지 않는다(하던 것은 마친다). 파일이 없거나 15분 넘게 안 바뀌면 무시.
+VILLAGE_STAGE_FILE = os.environ.get("TGUP_VILLAGE_STAGE_FILE", "/run/village/stage")
+try:
+    VILLAGE_HOLD_STAGE = int(os.environ.get("TGUP_VILLAGE_HOLD_STAGE", "4"))
+except ValueError:
+    VILLAGE_HOLD_STAGE = 4
+
+
+def village_hold():
+    """마을 경보 단계가 VILLAGE_HOLD_STAGE 이상이면 그 단계(int), 아니면 0"""
+    try:
+        if time.time() - os.path.getmtime(VILLAGE_STAGE_FILE) > 900:
+            return 0
+        with open(VILLAGE_STAGE_FILE, encoding="utf-8") as f:
+            n = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+    return n if VILLAGE_HOLD_STAGE > 0 and n >= VILLAGE_HOLD_STAGE else 0
+
+
 def load_settings():
     try:
         return clean_settings(config_store.load().get("plex_to_tg"))
