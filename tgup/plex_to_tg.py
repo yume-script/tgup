@@ -31,6 +31,9 @@
 - 폴더 규칙(kind "folder"): Plex 대신 rclone 드라이브(mount 폴더 또는 rclone 원격)에 새로 올라온 파일을 올린다 (folder_watch.py) -
   텔레그램에서 바로 재생되는 H.264/AAC mp4로(필요할 때만 인코딩), 큰 파일은 720p로 줄이고, 자막 파일은 화면에 입힌다.
 
+- 샤이니 규칙(폴더 규칙의 한 가지, shyni 칸이 있음): 새 파일을 폴더 대신 샤이니 라이브러리에서 찾는다 (shyni.py). 처음 켤 때의 마지막
+  파일 번호를 기준으로 그 뒤에 들어온 것만 올린다.
+
 - 텔레그램 계정마다 따로 올린다: 같은 계정의 항목은 차례로, 다른 계정(A·B·C)의 항목은 동시에. 한 계정이 텔레그램 요청 제한
   (FloodWait)에 걸리면 그 계정만 그 시간 쉬고(항목은 진행 목록 제자리) 다른 계정은 다른 항목·채널을 계속 올린다.
   같은 채널로는 동시에 보내지 않고(텔레그램으로 보내는 동안만 채널을 잡음 - 받기·인코딩·나누기는 동시에) 다른 채널의 항목을 먼저 하며,
@@ -72,7 +75,7 @@ import os
 import shutil
 import time
 
-from . import folder_watch, hardsub_llm, music, plexrelay, tgaccount as telegram_src, throttle, compat as transcode
+from . import folder_watch, hardsub_llm, music, plexrelay, shyni, tgaccount as telegram_src, throttle, compat as transcode
 from .p2t import common
 from .p2t.caption import (  # noqa: F401 - 예전처럼 plex_to_tg.X로 쓰는 곳(service·mcp·테스트)이 있다
     _Blank, _SRT_TIME, _ass_fmt, _ass_sec, _name_key, _plain_title, _srt_fmt, _srt_sec, clean_key, ep_label,
@@ -98,6 +101,9 @@ from .p2t.poster import MirrorPoster
 from .p2t.upload import MirrorUpload
 from .p2t.send import MirrorSend
 from .p2t.media import MirrorMedia
+
+
+SHYNI_FLOOD = 200   # 샤이니 규칙: 한 번 확인할 때 새 파일이 이보다 많으면 라이브러리를 훑는 중(옛 파일이 한꺼번에 들어옴)으로 본다
 
 
 class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
@@ -390,6 +396,31 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
                                     {"type": ptype, "sort": "addedAt:desc", "X-Plex-Container-Start": 0, "X-Plex-Container-Size": SCAN_SIZE})
         return [m for m in (data.get("MediaContainer") or {}).get("Metadata") or [] if m.get("ratingKey")]
 
+    async def _scan_rule(self, rule):
+        """폴더 규칙의 파일 목록 - 샤이니 규칙이면 샤이니에 묻는다"""
+        if rule.get("shyni"):
+            return await shyni.scan(self.http(), rule["shyni"], rule_exts(rule))
+        return await folder_watch.scan(rule["folder"], rule_exts(rule))
+
+    @staticmethod
+    def _shyni_new(rule, rs, files):
+        """샤이니 규칙: 기준(마지막 파일 번호) 뒤에 들어온 파일들과 알릴 말. 기준이 없거나 라이브러리를 바꿨으면 지금을 기준으로 잡는다"""
+        last = max((f["mtime"] for f in files), default=0)
+        if "baseline" not in rs or rs.get("shyni_src") != rule["shyni"]:
+            if not files:   # 빈 기준을 잡으면 첫 스캔이 끝날 때 라이브러리 전체가 '새 파일'이 된다
+                return [], "샤이니에 아직 영상이 없습니다 - 라이브러리 스캔이 끝나면 그때부터 새로 들어온 것을 올립니다"
+            rs.update(baseline=int(time.time()), shyni_src=rule["shyni"], shyni_last=last)
+            return [], ""
+        if files and last < rs["shyni_last"]:   # 샤이니를 새로 설치해 번호가 처음부터 다시 매겨짐
+            rs["shyni_last"] = last
+        fresh = [f for f in files if f["mtime"] > rs["shyni_last"] and not f["missing"]]
+        seen = {*(rs.get("known") or []), *(folder_watch.key_hash(k) for k in [*rs.get("done", []), *rs.get("fails", {})])}
+        n = sum(folder_watch.key_hash(f["key"]) not in seen for f in fresh)
+        if n > SHYNI_FLOOD:
+            rs["shyni_last"] = last
+            return [], f"샤이니에 한꺼번에 {n}개가 들어와 라이브러리 스캔 중으로 보고 올리지 않았습니다 (이 뒤에 들어온 것부터 올림)"
+        return fresh, ""
+
     async def check_all(self, st=None):
         st = st or common.load_settings()
         errors = []
@@ -399,9 +430,8 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             if not rule["enabled"] or rule.get("media") in ("youtube", "tv"):   # 유튜브·TV 녹화 규칙은 넣어 줄 때만 (폴더를 보지 않음)
                 continue
             try:
-                got[rule["id"]] = (await folder_watch.scan(rule["folder"], rule_exts(rule)) if rule["kind"] == "folder"
-                                   else await self._recent(rule))
-                if rule["kind"] == "folder" and not got[rule["id"]]:
+                got[rule["id"]] = await self._scan_rule(rule) if rule["kind"] == "folder" else await self._recent(rule)
+                if rule["kind"] == "folder" and not rule.get("shyni") and not got[rule["id"]]:
                     doubt[rule["id"]] = await folder_watch.empty_doubt(rule["folder"])
             except folder_watch.FolderError as e:   # 이 폴더만 못 봄 - 다른 규칙은 계속
                 errors.append(f"{rule['section_title']}: {e}")
@@ -416,8 +446,15 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             if rule["id"] not in got:
                 continue
             rs = state["rules"].setdefault(rule["id"], {"done": [], "fails": {}})
-            if rule["kind"] == "folder":
+            if rule.get("shyni"):
+                files, note = self._shyni_new(rule, rs, got[rule["id"]])
+                if note:
+                    log.info("자동 올리기: %s: %s", rule["section_title"], note)
+                    errors.append(f"{rule['section_title']}: {note}")
+            elif rule["kind"] == "folder":
                 files = got[rule["id"]]
+                if rs.pop("shyni_src", None):   # 샤이니 규칙을 폴더 규칙으로 바꿈 - 기준을 새로 잡는다 (폴더 전체가 새 파일이 되지 않게)
+                    rs.pop("baseline", None)
                 if "baseline" not in rs:      # 처음: 지금 있는 파일은 올리지 않는다 (이름을 기억해 둠)
                     if not files and doubt.get(rule["id"]):
                         # 마운트가 빠졌거나 폴더를 못 읽은 것 같으면 기준을 미룬다 - 빈 기준을 잡으면 드라이브가 다시 붙을 때
@@ -455,7 +492,7 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
                     self.queue.append({"rule": rule["id"], "key": key, "title": r.get("title", key), **job_keep(r)})
                     queued.add((rule["id"], key))
             if rule["kind"] == "folder":
-                self._requeue_cut(rule, rs, files, queued)
+                self._requeue_cut(rule, rs, [f for f in got[rule["id"]] if not f.get("missing")], queued)
                 self._queue_files(rule, rs, files, done, queued)
                 continue
             for m in sorted(items, key=lambda x: int(x.get("addedAt") or 0)):
@@ -521,7 +558,7 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             raise ValueError("없는 규칙입니다. 먼저 저장해 주세요.")
         if rule["kind"] == "folder":
             try:
-                files = await folder_watch.scan(rule["folder"], rule_exts(rule))
+                files = [f for f in await self._scan_rule(rule) if not f.get("missing")]
             except folder_watch.FolderError as e:
                 raise ValueError(str(e))
             if not files:

@@ -975,7 +975,7 @@
         clear(pane).appendChild(loading());
         let st;
         try { st = await api('api/tgup'); } catch (e) { clear(pane).append(h('p', { class: 'muted error', text: e.message })); return; }
-        const rules = (st.settings.rules || []).filter((r) => r.kind === 'folder' && r.media !== 'youtube' && r.media !== 'tv');
+        const rules = (st.settings.rules || []).filter((r) => r.kind === 'folder' && !r.shyni && r.media !== 'youtube' && r.media !== 'tv');
         clear(pane);
         if (!rules.length) {
             pane.append(h('p', { class: 'muted', text: '폴더(rclone 드라이브) 규칙이 없습니다. [규칙] 탭에서 rclone 드라이브 · 폴더(또는 음악) 규칙을 먼저 만들어 주세요.' }));
@@ -1162,7 +1162,7 @@
         const rows = [];
         // [공통] [규칙1] [규칙2] … 탭 - 규칙이 많아도 한 번에 하나만 보이게 (고른 탭은 다시 그려도 기억: rulesTabSel)
         const ruleTabs = h('div', { class: 'tgup-subtabs rule-tabs', role: 'tablist' });
-        const KIND_NAME = { plex: 'Plex', folder: '폴더', music: '음악', youtube: '유튜브·X', tv: 'TV 녹화' };
+        const KIND_NAME = { plex: 'Plex', shyni: '샤이니', folder: '폴더', music: '음악', youtube: '유튜브·X', tv: 'TV 녹화' };
         let commonBox = null;
         let cur = 'common';   // 'common' 또는 규칙 row
         const selectTab = (t) => {
@@ -1186,20 +1186,26 @@
             const isMusic = r.media === 'music';
             const isYt = r.media === 'youtube';
             const isTv = r.media === 'tv';
+            const isShy = !!r.shyni;
+            const shyni = opts.shyni || { on: false, sections: [] };
             const kindSel = h('select', { class: 'select' }, opt('plex', 'Plex 라이브러리', r.kind !== 'folder' && !!opts.plex.length),
-                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isMusic && !isYt && !isTv) || (!opts.plex.length && !isMusic && !isYt && !isTv && r.kind !== 'folder')),
+                opt('shyni', '샤이니 라이브러리', isShy),
+                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isShy && !isMusic && !isYt && !isTv) || (!opts.plex.length && !isShy && !isMusic && !isYt && !isTv && r.kind !== 'folder')),
                 opt('music', '음악 (rclone 드라이브 · 폴더)', isMusic),
                 opt('youtube', '유튜브·X 링크', isYt),
                 opt('tv', 'TV 녹화 (녹화한 것 올리기)', isTv));
             // 음악 규칙: 처음 켤 때 폴더에 이미 있는 곡도 올릴지
             const existIn = h('input', { type: 'checkbox', checked: !!r.upload_existing });
-            const folderIn = h('input', { class: 'input', placeholder: '/mnt/gdrive/영화 또는 gdrive:영화', value: r.folder || '' });
+            const folderIn = h('input', { class: 'input', placeholder: '/mnt/gdrive/영화 또는 gdrive:영화', value: r.shyni ? '' : r.folder || '' });
             const pickBtn = h('button', { class: 'btn', type: 'button', on: { click: () => pickFolder(folderIn) } }, icon('folder-open'), ' 고르기');
             const heightSel = h('select', { class: 'select' }, [[720, '720p'], [480, '480p'], [1080, '1080p'], [0, '원본 그대로']].map(([v, t]) =>
                 h('option', { value: String(v), text: t, selected: (r.height ?? 720) === v })));
             const plexSel = h('select', { class: 'select' }, opt('', 'Plex 라이브러리 고르기', !r.section),
                 ...opts.plex.flatMap((p) => p.sections.map((sec) => opt(`${p.id}|${sec.key}`, `${sec.title} (${sec.type === 'show' ? 'TV' : '영화'})`,
                     r.plex === p.id && r.section === sec.key, sec.title))));
+            const shySel = h('select', { class: 'select' }, opt('', '샤이니 라이브러리 고르기', !r.shyni),
+                ...shyni.sections.map((sec) => opt(sec.key, `${sec.title} (${sec.type === 'show' ? 'TV' : '영화'})`, r.shyni === sec.key, sec.title)),
+                ...(r.shyni && !shyni.sections.some((s) => s.key === r.shyni) ? [opt(r.shyni, r.section_title || r.shyni, true, r.section_title)] : []));
             const chSel = h('select', { class: 'select' }, r.channel ? opt(r.channel, r.channel_title || r.channel, true) : opt('', '채널 고르기', true));
             // 올릴 텔레그램 계정 (로그인한 계정들 - 규칙의 계정이 지금 로그인 안 돼 있어도 그대로 보여 준다)
             const accIds = opts.telegram.map((t) => t.id);
@@ -1297,6 +1303,7 @@
                 selectTab(rows[Math.min(i, rows.length - 1)] || 'common');
             } } }, icon('trash'), ' 이 규칙 지우기');
             const plexField = field('Plex 라이브러리', plexSel);
+            const shyField = field('샤이니 라이브러리', shySel, '샤이니가 새로 찾은 영상을 올립니다. 샤이니에 보이는 파일 경로를 이 서버에서도 읽을 수 있어야 합니다. 규칙을 켠 뒤에 들어온 것부터 올리며, 샤이니가 아직 훑고 있는 라이브러리는 스캔이 끝난 뒤에 켜는 것이 좋습니다.');
             const folderField = field('폴더', h('div', { class: 'toolbar mirror-folder-row' }, folderIn, pickBtn),
                 '[고르기]에서 rclone 드라이브를 고르거나, rclone mount로 붙인 폴더(/로 시작) 또는 rclone 원격 "이름:경로"를 적으세요. 하위 폴더까지 봅니다.'
                 + (opts.rclone_note ? ` (${opts.rclone_note})` : ''));
@@ -1318,6 +1325,7 @@
                 const tv = kindSel.value === 'tv';
                 const yt = kindSel.value === 'youtube' || tv;   // (TV 녹화도 유튜브처럼 폴더를 고르지 않고 자막을 기다리지 않음)
                 const folder = kindSel.value === 'folder' || music;
+                const shy = kindSel.value === 'shyni';
                 tvNote.classList.toggle('hidden', !tv);
                 videoOnly.forEach((el) => el.classList.toggle('hidden', music));
                 relayField.classList.toggle('hidden', music);
@@ -1327,19 +1335,20 @@
                 syncMode();
                 test.classList.toggle('hidden', yt);
                 existRow.classList.toggle('hidden', !music);
-                cloudRow.classList.toggle('hidden', music || yt);   // (Plex·폴더 영상 규칙만)
+                cloudRow.classList.toggle('hidden', music || yt);   // (Plex·샤이니·폴더 영상 규칙만)
                 delSrcRow.classList.toggle('hidden', yt);   // (유튜브·TV는 받은·녹화한 파일을 원래 지움)
                 testNote.classList.toggle('hidden', yt);
-                plexField.classList.toggle('hidden', folder || yt);
+                plexField.classList.toggle('hidden', folder || yt || shy);
+                shyField.classList.toggle('hidden', !shy);
                 folderField.classList.toggle('hidden', !folder);
                 capHint.textContent = tv ? '{name} 프로그램 제목 · {channel} 채널 · {date} 방송 날 · {time} 시작 시각 · {summary} 설명 (편성표)'
                     : yt ? '{name} 영상 제목(X는 글 첫 줄) · {uploader} 유튜브 채널(X는 작성자) · {date} 올린 날 · {url} 주소 · {summary} 설명'
                     : '{name} 제목(영화 "제목 (연도)", 에피소드 "작품 S01E02 - 제목") · {summary} 줄거리 · {title} {year} {show} {season} {episode} {code} {genres} {tags}(#장르) {library} {filename}';
                 const wantCap = tv ? TV_CAPTION : yt ? YT_CAPTION : '{name}\n\n{summary}';
                 if (!capIn.value.trim() || [YT_CAPTION, TV_CAPTION, '{name}\n\n{summary}'].includes(capIn.value)) capIn.value = wantCap;
-                encText.textContent = folder || yt ? '보다 높은 영상은 용량과 상관없이 줄여서, 텔레그램에서 바로 재생되는 H.264/AAC mp4로 올림 (이미 그 모양이면 그대로)'
+                encText.textContent = folder || shy || yt ? '보다 높은 영상은 용량과 상관없이 줄여서, 텔레그램에서 바로 재생되는 H.264/AAC mp4로 올림 (이미 그 모양이면 그대로)'
                     : '보다 높은 영상은 용량과 상관없이 줄여서 H.264 mp4로 다시 인코딩해 올림';
-                burnText.textContent = folder || yt ? ' 자막 파일(SRT 등)이나 파일 안의 자막을 화면에 입혀 인코딩 (텔레그램 앱에서도 자막이 보임)'
+                burnText.textContent = folder || shy || yt ? ' 자막 파일(SRT 등)이나 파일 안의 자막을 화면에 입혀 인코딩 (텔레그램 앱에서도 자막이 보임)'
                     : ' 영상 안에 자막이 없으면 외부 자막을 화면에 입혀 다시 인코딩 (텔레그램 앱에서도 자막이 보임)';
             };
             kindSel.addEventListener('change', syncKind);
@@ -1375,7 +1384,7 @@
             videoOnly.push(heightRow, capRow, cloudRow);
             const card = h('div', { class: 'mirror-rule' },
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, enabledIn, ' 켜기'), kindSel),
-                h('div', { class: 'row-2 mirror-pick' }, plexField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
+                h('div', { class: 'row-2 mirror-pick' }, plexField, shyField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
                 musicNote, ytNote, tvNote, existRow, heightRow, cloudRow, delSrcRow,
                 altField, relayField,
                 modeRow, capRow,
@@ -1383,8 +1392,10 @@
             syncKind();
             const row = { id: r.id, get: () => {
                 const [plex, section] = plexSel.value.split('|');
+                const shy = kindSel.value === 'shyni';
                 return { id: row.id, enabled: enabledIn.checked, kind: kindSel.value, folder: folderIn.value.trim(),
-                    height: Number(heightSel.value), plex, section, section_title: ((plexSel.selectedOptions[0] || {}).dataset || {}).name || '',
+                    height: Number(heightSel.value), plex, section, shyni: shy ? shySel.value : '',
+                    section_title: (((shy ? shySel : plexSel).selectedOptions[0] || {}).dataset || {}).name || '',
                     tg: baseAcc(), tg_auto: accSel.value === 'auto', channel: chSel.value, channel_title: ((chSel.selectedOptions[0] || {}).dataset || {}).name || '', caption: capIn.value,
                     wait_subs: modeWait.checked, wait_min: Math.max(0, Math.round(Number(minIn.value) || 0)),
                     burn_subs: burnIn.checked, skip_cloud: cloudIn.checked, delete_src: delSrcIn.checked,
@@ -1398,6 +1409,7 @@
                 const ch = chSel.value ? (((chSel.selectedOptions[0] || {}).dataset || {}).name || chSel.value) : '';
                 const kind = KIND_NAME[kindSel.value] || kindSel.value;
                 const src = kindSel.value === 'plex' ? (((plexSel.selectedOptions[0] || {}).dataset || {}).name || '')
+                    : kindSel.value === 'shyni' ? (((shySel.selectedOptions[0] || {}).dataset || {}).name || '')
                     : ['folder', 'music'].includes(kindSel.value) ? folderIn.value.trim().replace(/\/+$/, '').split(/[/:]/).pop() : '';
                 const text = ch || src || `새 규칙 (${kind})`;
                 return { text: text.length > 24 ? `${text.slice(0, 23)}…` : text, title: `${kind}${src ? ` · ${src}` : ''}${ch ? ` → ${ch}` : ''}`, off: !enabledIn.checked };
@@ -1414,6 +1426,8 @@
         save.addEventListener('click', async () => {
             const bad = rows.find((x) => !x.get().channel);   // 채널을 안 고른 규칙 - 그 탭을 열어 보여 줌
             if (bad) { selectTab(bad); toast(`규칙 "${bad.label().text}"의 텔레그램 채널을 골라 주세요.`, 'error', 6000); return; }
+            const badLib = rows.find((x) => x.get().kind === 'shyni' && !x.get().shyni);
+            if (badLib) { selectTab(badLib); toast(`규칙 "${badLib.label().text}"의 샤이니 라이브러리를 골라 주세요.`, 'error', 6000); return; }
             save.disabled = true;
             try {
                 const r = await post('api/tgup/settings', { interval: Number(intervalIn.value), max_gb: Number(maxSel.value), max_gb_v: 1, encoder: encSel.value,
@@ -1430,6 +1444,8 @@
             h('a', { href: '#account', on: { click: (e) => { e.preventDefault(); showTab('account'); } } }, '텔레그램 계정')));
         if (!opts.plex.length) warn.push(h('p', { class: 'field-hint', text: 'Plex 규칙을 쓰려면 .env에 PLEX_URL과 PLEX_TOKEN을 넣고 다시 시작하세요 (드라이브 감시의 Plex 설정과 같은 값). rclone 드라이브 · 폴더 규칙은 그대로 쓸 수 있습니다.' }));
         opts.plex.filter((p) => p.error).forEach((p) => warn.push(h('p', { class: 'muted error', text: p.error })));
+        if (!(opts.shyni || {}).on) warn.push(h('p', { class: 'field-hint', text: '샤이니 규칙을 쓰려면 .env에 SHYNI_URL과 SHYNI_TOKEN을 넣고 다시 시작하세요.' }));
+        if ((opts.shyni || {}).error) warn.push(h('p', { class: 'muted error', text: opts.shyni.error }));
         if (!data.ffmpeg) warn.push(h('p', { class: 'muted error', text: '서버에 ffmpeg/ffprobe가 없습니다 - 인코딩·나눠 올리기를 못 합니다 (sudo apt install ffmpeg).' }));
         // 디스코드 알림 (올림·실패·건너뜀) - 서버: tgup/notify.py
         const nt = data.notify || {};
