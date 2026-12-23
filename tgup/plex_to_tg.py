@@ -89,7 +89,7 @@ from .p2t.common import (  # noqa: F401
     _current_attr, _enc_dir, _encode_priority, _lane_attr, _llm_shot_path, _lock, _lowest_priority, _queue_path,
     _shot_path, _signal, _state_path, _wait_min, account_problem, clean_exclude, clean_settings, cloud_playable,
     cloud_playable_info, direct_upload, drive_of, drop_shot, enc_cache_drop, enc_cache_get, enc_cache_key,
-    enc_cache_put, enc_cache_sweep, excluded_by, file_sig, has_korean_font, in_hours, load_queue, load_settings,
+    enc_cache_put, enc_cache_sweep, excluded_by, file_sig, has_korean_font, in_hours, job_keep, load_queue, load_settings,
     load_state, log, low_priority_kwargs, no_space, part_name, phase_kind, save_queue, save_state, sidecar_subs,
     source_offline, space_check, sub_lang,
 )
@@ -445,16 +445,17 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
                 if key in done:
                     rs["waiting"].pop(key, None)
                 elif (rule["id"], key) not in queued:
-                    self.queue.append({"rule": rule["id"], "key": key, "title": w.get("title", key)})
+                    self.queue.append({"rule": rule["id"], "key": key, "title": w.get("title", key), **job_keep(w)})
                     queued.add((rule["id"], key))
             now = time.time()
             for key, r in list((rs.get("retry") or {}).items()):   # 실패해서 다시 해 볼 차례가 된 것
                 if key in done:
                     rs["retry"].pop(key, None)
                 elif r.get("at", 0) <= now and (rule["id"], key) not in queued:
-                    self.queue.append({"rule": rule["id"], "key": key, "title": r.get("title", key)})
+                    self.queue.append({"rule": rule["id"], "key": key, "title": r.get("title", key), **job_keep(r)})
                     queued.add((rule["id"], key))
             if rule["kind"] == "folder":
+                self._requeue_cut(rule, rs, files, queued)
                 self._queue_files(rule, rs, files, done, queued)
                 continue
             for m in sorted(items, key=lambda x: int(x.get("addedAt") or 0)):
@@ -470,6 +471,23 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
         self._queue_changed()
         if errors:
             raise RuntimeError(" / ".join(errors))
+
+    def _requeue_cut(self, rule, rs, files, queued):
+        """2.5.7까지: 나눠 올리다 서버가 다시 켜지면 자기가 올린 첫 조각을 보고 '중복'으로 건너뛰어 앞부분만 채널에 남았다.
+        그런 항목(이어 올리기 기록이 남아 있고 원본도 있는 것)을 다시 줄에 넣어 남은 조각을 이어 올린다"""
+        have = None
+        for key in list(rs.get("sending_parts") or {}):
+            x = (rs.get("skipped") or {}).get(key) or {}
+            if (rule["id"], key) in queued or not str(x.get("note") or "").startswith("건너뜀: 중복") or not self._cut_parts(rs, key):
+                continue
+            have = {f["key"] for f in files} if have is None else have
+            if key not in have:   # 원본이 없으면 올려 둔 조각이라도 그대로 둔다
+                continue
+            rs["skipped"].pop(key)
+            (rs.get("fails") or {}).pop(key, None)
+            self.queue.append({"rule": rule["id"], "key": key, "title": x.get("title") or key, "again": True, **job_keep(x)})
+            queued.add((rule["id"], key))
+            log.info("자동 올리기: %s - 앞 조각만 올라가 있어 남은 조각을 이어 올립니다", x.get("title") or key)
 
     def _queue_files(self, rule, rs, files, done, queued):
         """폴더 규칙: 처음 보는 파일 중 다 올라온 것(크기가 그대로이거나 수정한 지 STABLE_SEC 지남)을 줄에"""
@@ -634,7 +652,7 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
         if job:
             job["force"] = True
         else:
-            job = {"rule": rule_id, "key": key, "title": w.get("title", key), "force": True}
+            job = {"rule": rule_id, "key": key, "title": w.get("title", key), **job_keep(w), "force": True}
             self.queue.append(job)
         if note:   # (기록의 메모 앞에 - 왜 기다리지 않고 올렸는지)
             job["note_pre"] = note
@@ -813,6 +831,8 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
                 reason = ""
                 if key in set(rs.get("done") or []):
                     reason = "이미 올림"
+                elif self._cut_parts(rs, key):   # 앞 조각만 올라가 있음 - 채널에 이름이 보여도 다 올린 것이 아니다
+                    pass
                 elif x.get("sig") and (state.get("sent_sigs") or {}).get(str(rule["channel"]), {}).get(x["sig"]):
                     reason = "같은 파일을 이미 올림"
                 else:
@@ -849,6 +869,9 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
 
     async def _duplicate(self, rule, fields, file_name):
         """채널 중복이면 그 까닭 (아니면 ""): 같은 파일(이름+크기) -> 채널에 같은 파일 이름 -> 같은 작품·시즌·회차"""
+        if self._resume:   # 나눠 올리다 멈춘 것을 이어 올림 - 채널에 보이는 것은 이 항목의 앞 조각이다
+            self._cur_ep = episode_key(fields)
+            return ""
         dup = self._already_sent(rule, self._cur_sig)
         if dup:
             return f"이 채널에 이미 올린 파일 ({dup})"
@@ -930,11 +953,21 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
 
     def _resumable(self, rule, key):
         """지난번에 나눠 올리다 멈춘 것을 이어 올릴 수 있으면 {n, done, vids} (조각을 하나라도 다 올렸을 때만)"""
-        rs = load_state()["rules"].get(rule["id"]) or {}
+        return self._cut_parts(load_state()["rules"].get(rule["id"]) or {}, key)
+
+    @staticmethod
+    def _cut_parts(rs, key):
         p = (rs.get("sending_parts") or {}).get(key) or {}
         if int(p.get("n") or 0) >= 2 and 0 < int(p.get("done") or 0) < int(p["n"]) and (rs.get("sending") or {}).get(key):
             return {"n": int(p["n"]), "done": int(p["done"]), "vids": list(p.get("vids") or []), "cur": list(p.get("cur") or [])}
         return None
+
+    @staticmethod
+    def _forget_index(rule, ids):
+        """지운 메시지를 채널 목록에서도 뺀다 - 남아 있으면 다시 올릴 때 '이미 채널에 있음'으로 건너뛴다"""
+        forget = getattr(telegram_src, "forget_messages", None)
+        if forget and rule and rule.get("channel"):
+            forget(rule["channel"], ids)
 
     async def _drop_partial(self, rule, key):
         """그 항목이 지난번에 반쯤 올리다 만 메시지들을 채널에서 지운다 (없으면 아무것도 안 함). 지운 수"""
@@ -947,6 +980,7 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             client = await tg.authorized_client()
             peer = await tg.peer(int(rule["channel"]))
             await client.delete_messages(peer, ids)
+            self._forget_index(rule, ids)
         except Exception as e:  # noqa: BLE001 - 못 지워도 다음에 다시 (sending은 그대로 둔다)
             log.warning("자동 올리기: 반쯤 올린 메시지 %s개를 지우지 못했습니다 (%s): %s", len(ids), key, e)
             return 0

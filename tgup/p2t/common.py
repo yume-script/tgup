@@ -638,7 +638,13 @@ def _queue_path():
     return os.path.join(config_store.DATA_DIR, "plex_to_tg_queue.json")
 
 
-QUEUE_FIELDS = ("rule", "key", "title", "sig", "test", "force", "again", "pin", "avoid", "added")
+# 다시 시도·자막 기다림을 거쳐 다시 줄에 들어와도 그대로여야 하는 칸 (잃으면 직접 고른 것에 제외 정규식이 걸리거나, 옮긴 파일을 다시 올린다)
+JOB_KEEP = ("sig", "manual", "force", "no_encode", "note_pre")
+QUEUE_FIELDS = ("rule", "key", "title", "test", "again", "pin", "avoid", "added", *JOB_KEEP)
+
+
+def job_keep(x):
+    return {k: x[k] for k in JOB_KEEP if x.get(k)}
 
 
 def load_queue():
