@@ -401,7 +401,8 @@ class MirrorUpload:
                 else:
                     burn = await self._burn_source(local, sub_files, inside, tmp, fields["name"])
             # 4) 인코딩 (필요할 때만)
-            out = os.path.join(tmp, f"{stem}.enc.mp4")   # (받은 원본이 tmp/이름.mp4일 수 있다 - 같은 경로면 ffmpeg가 거부)
+            os.makedirs(os.path.join(tmp, "out"))   # (받은 원본이 tmp/이름.mp4일 수 있다 - 같은 경로면 ffmpeg가 거부)
+            out = os.path.join(tmp, "out", f"{stem}.mp4")
             plan, did_burn, why, again = await self._encode_burn_mount(
                 on_mount, local, lambda enc, b: folder_watch.encode_plan(info, ext, rule["height"], b, enc), out, duration, fields["name"], tmp, burn)
             burn_skip = burn_skip or why
