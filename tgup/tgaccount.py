@@ -463,6 +463,18 @@ async def refresh_channel(acc, channel):
             log.info("텔레그램 채널 %s 목록: 영상 %d개 더 읽음 (모두 %d개)", key, n, len(idx["items"]))
 
 
+def forget_messages(channel, ids):
+    """지운 메시지를 채널 목록에서 뺀다 (목록은 새 메시지만 더하므로 지운 것이 저절로 빠지지 않는다)"""
+    key = abs(int(channel))
+    idx = _index(key)
+    gone = [i for i in map(str, ids) if idx["items"].pop(i, None) is not None]
+    if gone:
+        for cache in (_NAME_CACHE, _MOVIE_CACHE, _EP_CACHE):
+            cache.pop(key, None)
+        _save_index(key, idx)
+    return len(gone)
+
+
 _PART_TAIL = re.compile(r"(?:_\d{3,4}"                                   # 자동 올리기 조각 _0000 (3자리도)
                         r"|[ ._-]+(?:part|pt|cd|disc|disk)[ ._-]?\d{1,2}"   # 다른 사람이 나눈 것 .part1 / CD2 / disc 1
                         r"|\s*[(\[]\s*\d{1,2}\s*(?:/|of)\s*\d{1,2}\s*[)\]])$", re.I)   # (1/2) [2 of 3]

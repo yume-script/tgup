@@ -316,7 +316,8 @@ class MirrorMedia:
                 if attempt >= 3 or plan.encoder in ("cpu", "copy"):
                     raise
                 log.warning("자동 올리기: %s 인코더 실패 - CPU로 다시 합니다: %s", plan.encoder, e)
-                folder_watch._HW_OK[plan.encoder] = False
+                # 파일 탓일 수도 있으니 고장으로 못 박지 않는다 - 잊고, 다음 인코딩 때 hw_works가 짧은 시험으로 다시 확인
+                folder_watch._HW_OK.pop(plan.encoder, None)
                 plan = make({"name": "cpu", "preset": st["cpu_preset"]})
 
     async def _encode(self, src_path, args, out, duration, title, phase, cwd, pre=(), slot=True):

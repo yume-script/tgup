@@ -9,7 +9,7 @@ from . import common
 from .common import (
     ENCODE_BACKLOG, FLOOD_ERRORS, GIVE_UP, KEEP_DONE, Lane, MAX_TRIES, RETRY_AFTER, SOURCE_LOG_SEC, SOURCE_RETRY_SEC,
     SkipEncode, UPLOAD_GAP_SEC, Waiting, _LANE, _all_accounts, account_problem, drive_of, drop_shot, enc_cache_drop,
-    in_hours, load_state, log, save_state, source_offline, village_hold,
+    in_hours, job_keep, load_state, log, save_state, source_offline, village_hold,
 )
 from .caption import trim_history
 
@@ -390,12 +390,12 @@ class MirrorQueue:
                 logged = self.offline[drive].get("logged", 0)
             self.offline[drive] = {"since": (self.offline.get(drive) or {}).get("since", now), "path": offline, "logged": logged,
                                    "last": now, "count": (self.offline.get(drive) or {}).get("count", 0) + 1}
-            rs.setdefault("retry", {})[job["key"]] = {"title": job["title"], "at": int(now) + SOURCE_RETRY_SEC}
+            rs.setdefault("retry", {})[job["key"]] = {"title": job["title"], "at": int(now) + SOURCE_RETRY_SEC, **job_keep(job)}
             save_state(state)
             lane.cur_ep = None
             return
         if waiting:   # 자막이 생길 때까지 (기록에는 남기지 않고 상태의 "자막 기다리는 중"에)
-            rs.setdefault("waiting", {}).setdefault(job["key"], {"title": job["title"], "since": int(time.time())})["why"] = wait_why
+            rs.setdefault("waiting", {}).setdefault(job["key"], {"title": job["title"], "since": int(time.time()), **job_keep(job)})["why"] = wait_why
             save_state(state)
             lane.cur_ep = None
             return
@@ -438,7 +438,7 @@ class MirrorQueue:
                          " (다시 시도하지 않음 - 쿠키를 넣은 뒤 [유튜브·X 보내기]에서 다시 넣어 주세요)")
             elif n <= MAX_TRIES:
                 wait = RETRY_AFTER[min(n, len(RETRY_AFTER)) - 1]
-                retry[job["key"]] = {"title": job["title"], "at": int(time.time()) + wait}
+                retry[job["key"]] = {"title": job["title"], "at": int(time.time()) + wait, **job_keep(job)}
                 note += f" (다시 시도 {n}/{MAX_TRIES}: {wait // 60}분 뒤)"
             else:
                 retry.pop(job["key"], None)
@@ -526,7 +526,7 @@ class MirrorQueue:
                 raise ValueError("진행 목록에 없는 항목입니다.")
             r["at"] = 0
             save_state(state)
-            job = {"rule": rule_id, "key": key, "title": r.get("title", key)}
+            job = {"rule": rule_id, "key": key, "title": r.get("title", key), **job_keep(r)}
             self.queue.append(job)
         if tg:
             job["pin"] = tg

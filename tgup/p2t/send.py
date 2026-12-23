@@ -67,6 +67,9 @@ class MirrorSend:
             await self._relay_drop(client, via_peer, list(lane.relay_ids))
             raise
         ids = list(lane.relay_ids)
+        if len(ids) < len(msgs) - before + int(n or 0):   # 번호를 모르는 메시지는 옮길 수 없다 (성공으로 치면 채널에서 빠진다)
+            await self._relay_drop(client, via_peer, ids)
+            raise RuntimeError("임시 채널에 올린 메시지 번호를 알 수 없어 채널로 옮기지 못했습니다.")
         title = (self.current or {}).get("title", "")
         self.current = {"title": title, "phase": f"임시 채널({self.relay_title(lane.rule, relay['via'])})에서 채널로 옮기는 중", "done": 0, "total": 0}
         try:
@@ -79,6 +82,9 @@ class MirrorSend:
         for new in moved.values():   # (원래 채널에 올라간 것 - 혹시 뒤에서 실패하면 지울 수 있게)
             self._note_sent(new)
         await self._relay_drop(client, via_peer, ids)
+        lost = [i for i in ids if not moved.get(i)]
+        if lost:   # 일부라도 안 옮겨졌으면 실패로 - 옮겨진 것은 위에 적어 두었으니 지우고 다시 올린다
+            raise RuntimeError(f"임시 채널에서 채널로 옮기지 못한 메시지가 있습니다 ({len(lost)}/{len(ids)}개).")
         lane.relay_used = f"{tg} · {self.relay_title(lane.rule, relay['via'])}"
         log.info("자동 올리기: %s - 계정 %s가 임시 채널을 거쳐 올림 (%d개)", title, tg, len(ids))
         return n
@@ -212,6 +218,7 @@ class MirrorSend:
         if ids:
             try:
                 await client.delete_messages(peer, ids)
+                self._forget_index((_LANE.get() or self._main).rule, ids)
             except Exception as e:  # noqa: BLE001
                 log.warning("자동 올리기: 지난번에 올린 조각 %s개를 지우지 못했습니다: %s", len(ids), e)
         save_state(state)
