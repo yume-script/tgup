@@ -6,7 +6,7 @@
 일을 맡기고 결과를 기다린다.
 
   GET  /api/tgup              설정 + 진행 상태 + 텔레그램 계정 + Plex 연결 여부
-  GET  /api/tgup/options      규칙 고르기용: Plex 영화·TV 라이브러리, rclone 드라이브, 쓸 수 있는 그래픽 인코더
+  GET  /api/tgup/options      규칙 고르기용: Plex·샤이니 영화·TV 라이브러리, rclone 드라이브, 쓸 수 있는 그래픽 인코더
   GET  /api/tgup/channels?account=  그 계정이 들어가 있는 채널·그룹 (비우면 첫 계정)
   GET  /api/tgup/folders?path= 폴더 고르기 (비우면 rclone mount 폴더·원격 목록)
   GET  /api/tgup/shot?rule=&key=  자막 기다리는 항목의 5분 간격 장면 (JPEG)
@@ -40,7 +40,7 @@ import os
 import threading
 import time
 
-from . import chcopy, compat, epgmaker, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, tgaccount, tvrec, youtube
+from . import chcopy, compat, epgmaker, folder_watch, hardsub_llm, notify, pagegrab, plex_to_tg, shyni, tgaccount, tvrec, youtube
 
 log = logging.getLogger("tgup")
 CALL_TIMEOUT = 120
@@ -334,11 +334,17 @@ async def _options():
         except Exception as e:  # noqa: BLE001
             item["error"] = f"Plex에 연결하지 못했습니다: {e}"
         plex.append(item)
+    shy = {"on": shyni.enabled(), "sections": [], "error": ""}
+    if shy["on"]:
+        try:
+            shy["sections"] = [{k: s[k] for k in ("key", "type", "title")} for s in await shyni.sections(RUNNER.http)]
+        except shyni.ShyniError as e:
+            shy["error"] = str(e)
     tgs = [{"id": a["id"], "name": account_title(a)} for a in await _accounts_status() if a.get("authorized")]
     remotes, note = await folder_watch.list_remotes()
     mounts = folder_watch.rclone_mounts()
     encoders = {n: await folder_watch.hw_works(n) for n in ("nvenc", "qsv", "vaapi")}
-    return {"success": True, "plex": plex, "telegram": tgs, "rclone": bool(folder_watch.rclone_path()), "encoders": encoders,
+    return {"success": True, "plex": plex, "shyni": shy, "telegram": tgs, "rclone": bool(folder_watch.rclone_path()), "encoders": encoders,
             "remotes": remotes, "mounts": mounts, "rclone_note": "" if remotes or mounts else note}
 
 
@@ -360,6 +366,8 @@ async def _files(rule_id, sub):
     rule = next((r for r in plex_to_tg.load_settings()["rules"] if r["id"] == rule_id), None)
     if not rule or rule["kind"] != "folder" or rule.get("media") in ("youtube", "tv"):
         raise ApiError(400, "폴더(rclone 드라이브) 규칙을 골라 주세요.")
+    if rule.get("shyni"):   # (폴더가 "/"라 서버 전체가 보이게 된다)
+        raise ApiError(400, "샤이니 규칙은 파일을 골라 보낼 수 없습니다.")
     raw, sub = sub, plex_to_tg.clean_key(sub) if sub.strip("/ ") else ""
     if raw.strip("/ ") and not sub:
         raise ApiError(400, "규칙 폴더 밖은 볼 수 없습니다.")
@@ -409,6 +417,8 @@ async def _dir_keys(rule_id, dirs, again=False):
     rule = next((r for r in plex_to_tg.load_settings()["rules"] if r["id"] == rule_id), None)
     if not rule or rule["kind"] != "folder" or rule.get("media") in ("youtube", "tv"):
         raise ApiError(400, "폴더(rclone 드라이브) 규칙을 골라 주세요.")
+    if rule.get("shyni"):   # (폴더가 "/"라 서버 전체가 보이게 된다)
+        raise ApiError(400, "샤이니 규칙은 파일을 골라 보낼 수 없습니다.")
     folder, exts = rule["folder"], plex_to_tg.rule_exts(rule)
     done = set() if again else set((plex_to_tg.load_state()["rules"].get(rule_id) or {}).get("done") or [])
     out = []

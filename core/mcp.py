@@ -62,7 +62,7 @@ def _tools():
                                   "{interval, hours, encode_slots, max_gb, encoder, cpu_preset, exclude, encode_priority low/normal/high, hw_decode, "
                                   "upload_parallel 0/1/2/4/8}, rules: [{id, 바꿀 칸…}] "
                                   "(enabled, height 0/480/720/1080, wait_subs, wait_min, burn_subs, caption, tg_alt, upload_existing), "
-                                  "add_rules: [새 규칙 - kind folder/music/plex, folder 또는 plex+section, tg, channel …]. "
+                                  "add_rules: [새 규칙 - kind folder/music/plex/shyni, folder 또는 plex+section 또는 shyni(라이브러리 번호), tg, channel …]. "
                                   "규칙을 지우지는 않는다 (끄려면 enabled=false).",
              _schema({"settings": {"type": "object"}, "rules": {"type": "array", "items": {"type": "object"}},
                       "add_rules": {"type": "array", "items": {"type": "object"}}}), WRITE),
