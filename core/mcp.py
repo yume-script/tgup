@@ -242,7 +242,8 @@ READ_ONLY = ("tgup_status", "tgup_settings")
 
 def _call(name, args):
     if name == "tgup_status":
-        return tgup_status(min(200, max(1, int(args.get("limit") or 30))))
+        from . import auth
+        return dict(tgup_status(min(200, max(1, int(args.get("limit") or 30)))), users=auth.online_count())   # users: 지금 접속 중인 사용자 수
     if name == "tgup_settings":
         return tgup_settings()
     if name == "tgup_youtube":
