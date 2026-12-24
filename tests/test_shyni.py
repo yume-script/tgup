@@ -160,6 +160,15 @@ class ShyniTest(unittest.TestCase):
         folder = self.rule(kind="folder", shyni="", folder=self.dir)
         self.assertEqual(self.check(folder), ([], ""))    # 폴더 규칙으로 바꿔도 있던 것은 안 올림
 
+    def test_rules_made_while_the_queue_runs_are_used(self):
+        old = self.common.clean_settings({"rules": [self.rule(kind="folder", shyni="", folder="/mnt/a")]})["rules"][0]
+        now = self.common.clean_settings({"rules": [self.rule(), self.rule(id="r2", shyni="3")]})
+        rules = {"r1": old, "gone": {"id": "gone"}}
+        with mock.patch.object(self.common, "load_settings", lambda: now):
+            self.m.Mirror._refresh_rules(rules)
+        self.assertEqual((rules["r1"]["shyni"], rules["r2"]["shyni"]), ("21", "3"))
+        self.assertIn("gone", rules)
+
     def test_browsing_the_whole_server_is_refused(self):
         from tgup import service
         st = self.common.clean_settings({"rules": [self.rule()]})

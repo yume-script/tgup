@@ -32,6 +32,7 @@ class MirrorQueue:
         rules = {r["id"]: r for r in st["rules"]}
         try:
             while True:
+                self._refresh_rules(rules)
                 if not in_hours(st["hours"]):   # 정한 시간대가 끝나면 남은 것은 다음 시간대에
                     self.off_hours = st["hours"]
                 # 서버 마을이 '새 작업 멈춤'(4단계 이상)이면 새 줄을 띄우지 않는다 - 돌던 줄은 마친다
@@ -87,6 +88,15 @@ class MirrorQueue:
     def _eligible(self, rule, job):
         """그 항목을 지금 준비해도 되는지: 올릴 수 있는 계정 중 쉬지 않는 계정이 하나라도 있어야 (모두 쉬면 줄을 잡고 기다리지 않게)"""
         return any(not self._is_down(a) for a in self._accounts_for(rule, job))
+
+    @staticmethod
+    def _refresh_rules(rules):
+        """대기열이 도는 동안 새로 만들거나 바꾼 규칙도 다음 항목부터 쓰게 저장된 설정을 덮어쓴다 (예전엔 시작할 때 읽은 것만 써서
+        새 규칙의 항목이 실패했다). 지운 규칙은 하던 대로 남겨 두고, 올리는 중인 항목은 잡을 때의 규칙을 그대로 쓴다"""
+        try:
+            rules.update((r["id"], r) for r in common.load_settings()["rules"])
+        except Exception:  # noqa: BLE001 - 설정을 못 읽으면 알던 규칙으로 계속
+            log.warning("자동 올리기: 규칙을 다시 읽지 못했습니다", exc_info=True)
 
     def _takeable(self, rules, skip=0):
         """아직 아무 줄도 잡지 않았고 지금 준비할 수 있는 항목이 (skip개보다) 있는지"""
@@ -272,6 +282,7 @@ class MirrorQueue:
             while in_hours(st["hours"]):
                 if self._active_workers(lane) >= self._worker_count(st):   # (기다리던 줄들이 다시 일하면 넘치는 줄은 그만)
                     break
+                self._refresh_rules(rules)
                 job = self._next_job(rules, lane)
                 if job is None:
                     break
