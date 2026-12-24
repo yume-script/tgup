@@ -4,6 +4,8 @@
   'use strict';
   var THEMES = [['dark', '어둡게'], ['light', '밝게'], ['black', '검정'], ['navy', '남색'], ['auto', '시스템 따라']];
   var ACCENTS = [['amber', '호박'], ['blue', '파랑'], ['green', '초록'], ['purple', '보라'], ['red', '빨강'], ['pink', '분홍'], ['teal', '청록']];
+  var ACCENT_HEX = { amber: ['#e5a00d', '#141517'], blue: ['#3b82f6', '#ffffff'], green: ['#22c55e', '#06200f'],   // [바탕, 그림] - BOA와 같은 값
+    purple: ['#a855f7', '#ffffff'], red: ['#ef4444', '#ffffff'], pink: ['#ec4899', '#ffffff'], teal: ['#14b8a6', '#032420'] };
   var THEME_KEY = 'bo_theme';   // (BOA와 같은 키 - 같은 주소에서 쓰던 테마를 그대로)
 
   function h(tag, attrs, children) {
@@ -28,18 +30,22 @@
     var t = readTheme();
     document.documentElement.setAttribute('data-theme', t.theme || 'dark');
     document.documentElement.setAttribute('data-accent', t.accent || 'amber');
+    setFavicon(t.accent);
   }
   function saveTheme(t) { try { localStorage.setItem(THEME_KEY, JSON.stringify(t)); } catch (e) { /* 저장소를 못 쓰는 브라우저 */ } applyTheme(); }
-  applyTheme();
 
-  // 파비콘: 강조색 동그라미에 구름 화살표
-  (function () {
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#f5a524"/>'
-      + '<path d="M20 44h26a10 10 0 0 0 1-20 14 14 0 0 0-27 4 8 8 0 0 0 0 16z" fill="#1b1b1f"/><path d="M32 30l-7 7h5v7h4v-7h5z" fill="#f5a524"/></svg>';
+  // 파비콘: 다른 앱(BOA·YMPlayer·빌리지)과 같은 초승달에 표식만 구름. 지금 강조색을 따른다 (web/icon-512.png도 같은 그림)
+  function setFavicon(accent) {
+    var c = ACCENT_HEX[accent] || ACCENT_HEX.amber;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="' + c[0] + '"/>'
+      + '<circle cx="27" cy="33" r="19" fill="' + c[1] + '"/><circle cx="37" cy="26" r="15.5" fill="' + c[0] + '"/>'
+      + '<g fill="' + c[1] + '"><circle cx="33" cy="29.5" r="5"/><circle cx="39" cy="25" r="7"/><circle cx="45" cy="29.5" r="5"/>'
+      + '<rect x="33" y="27" width="12" height="7.5"/></g></svg>';
     var link = document.querySelector('link[rel="icon"]') || document.head.appendChild(h('link', { rel: 'icon' }));
     link.type = 'image/svg+xml';
     link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
-  })();
+  }
+  applyTheme();
 
   if (document.body.classList.contains('login-body')) return;   // 로그인 화면: 테마·파비콘만
 
