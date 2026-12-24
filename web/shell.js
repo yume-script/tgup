@@ -34,6 +34,11 @@
   }
   function saveTheme(t) { try { localStorage.setItem(THEME_KEY, JSON.stringify(t)); } catch (e) { /* 저장소를 못 쓰는 브라우저 */ } applyTheme(); }
 
+  // 로고(로그인·위쪽 바): 색은 theme.css(.logo-bg/.logo-ink)가 강조색으로 칠한다. 아래 파비콘과 같은 그림
+  var LOGO_SVG = '<svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect class="logo-bg" width="64" height="64" rx="15"/>'
+    + '<circle class="logo-ink" cx="27" cy="33" r="19"/><circle class="logo-bg" cx="37" cy="26" r="15.5"/>'
+    + '<g class="logo-ink"><circle cx="33" cy="29.5" r="5"/><circle cx="39" cy="25" r="7"/><circle cx="45" cy="29.5" r="5"/>'
+    + '<rect x="33" y="27" width="12" height="7.5"/></g></svg>';
   // 파비콘: 다른 앱(BOA·YMPlayer·빌리지)과 같은 초승달에 표식만 구름. 지금 강조색을 따른다 (web/icon-512.png도 같은 그림)
   function setFavicon(accent) {
     var c = ACCENT_HEX[accent] || ACCENT_HEX.amber;
@@ -47,7 +52,11 @@
   }
   applyTheme();
 
-  if (document.body.classList.contains('login-body')) return;   // 로그인 화면: 테마·파비콘만
+  if (document.body.classList.contains('login-body')) {   // 로그인 화면: 테마·파비콘·로고만
+    var loginMark = document.querySelector('.login-brand .brand-mark');
+    if (loginMark) loginMark.innerHTML = LOGO_SVG;
+    return;
+  }
 
   // 로그인이 풀리면(만료·비밀번호 변경·계정 삭제) API가 401 -> 로그인 화면으로
   if (window.fetch) {
@@ -91,11 +100,14 @@
   // ── 화면 틀 (BOA와 같은 모양): 위쪽 바(메뉴 단추·이름·위치) + 왼쪽 사이드 메뉴 + 본문 ──
   // 사이드 메뉴 항목은 화면의 탭 단추(.tgup-tabs [data-tab])에서 만든다 - 누르면 그 탭 단추를 눌러 준다 (탭 막대는 숨김)
   var ver = h('span', { class: 'brand-ver' });
+  var mark = h('span', { class: 'brand-mark shell-mark' });
+  mark.innerHTML = LOGO_SVG;
+  mark.appendChild(ver);
   var crumbTab = h('b', { text: '' });
   var top = h('header', { class: 'topbar shell-bar' }, [
     h('button', { type: 'button', class: 'icon-btn menu-btn', title: '메뉴', 'aria-label': '메뉴',
       onclick: function () { document.body.classList.toggle('nav-open'); } }, [icon('bars')]),
-    h('a', { class: 'brand', href: './' }, [h('span', { class: 'brand-mark shell-mark' }, [icon('cloud-arrow-up'), ver]),
+    h('a', { class: 'brand', href: './' }, [mark,
       h('span', { class: 'brand-name', text: '텔레그램 자동 올리기' })]),
     h('div', { class: 'crumbs' }, [h('span', { text: '텔레그램 자동 올리기' }), h('span', { class: 'sep', text: '›' }), crumbTab])]);
   var tabBar = document.querySelector('.tgup-tabs');
