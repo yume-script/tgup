@@ -248,6 +248,22 @@ def user_from_token(token):
     return user
 
 
+# ── 지금 접속 중인 사용자 (서버 마을의 접속자 수용 - 메모리에만, 이름은 내보내지 않음) ──
+ONLINE_SEC = 300        # 마지막 요청 뒤 이 시간까지 접속 중으로 본다
+_online = {}
+
+
+def mark_online(user):
+    if user:
+        _online[user["username"]] = time.monotonic()
+    return user
+
+
+def online_count():
+    now = time.monotonic()
+    return sum(1 for t in list(_online.values()) if now - t < ONLINE_SEC)
+
+
 # ── 로그인 실패 제한 ──
 def _prune(now):
     """오래된 기록을 지우고, 그래도 너무 많으면 가장 오래 조용했던 것부터 뺀다 (_lock 안에서)"""

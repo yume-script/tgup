@@ -124,7 +124,7 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:  # noqa: BLE001
             return None
         morsel = cookie.get(auth.COOKIE)
-        return auth.user_from_token(morsel.value) if morsel else None
+        return auth.mark_online(auth.user_from_token(morsel.value)) if morsel else None
 
     def _deny(self, path):
         if path in PAGES and self.command in ("GET", "HEAD"):
