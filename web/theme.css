@@ -342,8 +342,6 @@ body.login-body { margin: 0; overflow: auto; min-height: 100vh; display: flex; a
 .settings-page .settings-pane { background: var(--bg-elev); border: 1px solid var(--border); border-radius: var(--radius); padding: 1rem 1.1rem; }
 
 /* ── tgup 화면 틀 (shell.js - BOA와 같은 위쪽 바 + 사이드 메뉴) ── */
-.shell-mark { display: inline-flex; align-items: center; justify-content: center; }
-.shell-mark > i { font-size: 1.55rem; color: var(--accent); }
 .shell-gap { flex: 1; }
 .shell-link { display: inline-flex; align-items: center; gap: 0.35rem; white-space: nowrap; flex-shrink: 0; color: var(--muted); text-decoration: none; font-size: 0.9rem;
   padding: 0.3rem 0.6rem; border-radius: var(--radius); }
