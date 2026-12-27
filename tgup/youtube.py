@@ -9,6 +9,7 @@ X 영상 파일 주소(https://video.twimg.com/....mp4)도 그대로 받는다 (
 - 받기: 규칙의 높이(720p 등) 이하에서 mp4(H.264/AAC) 우선 -> 없으면 다른 형식(올릴 때 mp4로 인코딩). 한국어 자막이 있으면 같이.
 - 올리기: 받은 파일을 폴더 규칙과 같은 과정(인코딩·나누기·자막·썸네일)으로. 캡션 칸: {name}(영상 제목) {uploader} {date} {url} {summary}(설명)
 - 다 올리면(또는 중복으로 건너뛰면) 받은 파일을 지운다. 실패하면 남겨 두고 다시 시도할 때 그대로 쓴다.
+- 재생목록 규칙 (rule["playlist"] = 재생목록 id): 주기 확인 때 목록을 읽어 새로 저장된 영상을 진행 목록에 넣는다 (Mirror.check_all).
 - 쿠키 (선택): 유튜브가 "봇이 아닌지 로그인으로 확인"을 요구하면 쿠키 없이는 받지 못한다. [유튜브·X 보내기] 탭에서 넣은
   cookies.txt(Netscape 형식, DATA_DIR/tgup/youtube_cookies.txt, 이 서버만 읽게 600) 또는 .env의 YTDLP_COOKIES(파일 경로)를
   yt-dlp에 --cookies로 넘긴다. 내용은 화면에 다시 보여 주지 않는다. 로그인 요구로 실패하면 다시 시도하지 않고 알린다 (LoginRequired).
@@ -29,6 +30,7 @@ log = logging.getLogger("tgup")
 YT_CAPTION = "{name}\n\n📺 {uploader} · {date}\n🔗 {url}\n\n{summary}"
 MAX_URLS = 300       # 한 번에 넣을 수 있는 링크 수
 PLAYLIST_MAX = 300   # 재생목록 하나에서 가져오는 영상 수
+PLAYLIST_WATCH_MAX = 5000   # 자동 확인에서 읽을 재생목록 영상 수
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 _HOSTS = ("youtube.com", "youtu.be", "youtube-nocookie.com")
 _X_HOSTS = ("x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com", "fixvx.com", "twittpr.com")
@@ -124,7 +126,45 @@ def playlist_id(url):
     if not any((p.hostname or "").lower().endswith(h) for h in _HOSTS):
         return ""
     lid = (urllib.parse.parse_qs(p.query).get("list") or [""])[0]
-    return lid if re.fullmatch(r"[A-Za-z0-9_-]{10,64}", lid) else ""
+    if lid.startswith("RD"):   # 믹스 - 끝이 없다
+        return ""
+    return lid if lid in ("WL", "LL") or re.fullmatch(r"[A-Za-z0-9_-]{10,64}", lid) else ""
+
+
+async def list_playlist(lid, timeout=240):
+    """재생목록의 영상 id·제목을 읽는다. 일부만 읽힌 결과는 기준으로 쓰지 않게 실패로 한다"""
+    cmd = ytdlp_cmd()
+    if not cmd:
+        raise RuntimeError("서버에 yt-dlp가 없습니다 (pip install yt-dlp).")
+    url = f"https://www.youtube.com/playlist?list={urllib.parse.quote(str(lid), safe='')}"
+    proc = await asyncio.create_subprocess_exec(
+        *cmd, *cookie_args(), "--flat-playlist", "--print", "%(id)s\t%(title)s",
+        "--playlist-end", str(PLAYLIST_WATCH_MAX), url,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        so, se = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("재생목록을 읽는 데 너무 오래 걸립니다.") from None
+    lines = so.decode("utf-8", "replace").splitlines()
+    items = []
+    seen = set()
+    for line in lines:
+        vid, sep, title = line.partition("\t")
+        if not sep or not _ID_RE.match(vid) or title in ("[Private video]", "[Deleted video]"):
+            continue
+        if vid not in seen:
+            seen.add(vid)
+            items.append((vid, "" if title == "NA" else title))
+    if proc.returncode != 0:
+        err = se.decode("utf-8", "replace").strip().splitlines()
+        if items:
+            raise RuntimeError("재생목록을 끝까지 읽지 못했습니다.")
+        if any(_LOGIN_RE.search(t) for t in err):
+            raise _fail(err, proc.returncode)
+        raise RuntimeError(f"재생목록을 읽지 못했습니다: {(err[-1] if err else '')[:200]}")
+    return items
 
 
 def split_urls(text):

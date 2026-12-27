@@ -343,15 +343,17 @@ def clean_settings(raw):
                 # 원본 삭제: 다 올린 뒤 원본 파일(Plex·폴더·음악 규칙)을 지운다 - 기본은 지우지 않음. 올려 보기·건너뜀·실패는 지우지 않는다
                 "delete_src": bool(r.get("delete_src", False)),
                 # 폴더 규칙 (rclone 드라이브 등): kind "folder", folder = 절대 경로 또는 rclone "원격:경로"
-                "kind": "folder" if r.get("kind") in ("folder", "music", "youtube", "tv", "shyni") else "plex",
+                "kind": "folder" if r.get("kind") in ("folder", "music", "youtube", "ytlist", "tv", "shyni") else "plex",
                 # 샤이니 규칙 (폴더 규칙의 한 가지): shyni = 샤이니 라이브러리 번호, folder "/" - 새 파일을 샤이니에 묻는다 (tgup/shyni.py)
                 "shyni": str(r.get("shyni") or "").strip() if r.get("kind") in ("folder", "shyni") else "",
+                # 유튜브 재생목록 규칙 (유튜브 규칙의 한 가지): playlist = 재생목록 id - 여기에 저장한 새 영상을 저절로 올린다
+                "playlist": "",
                 "folder": str(r.get("folder") or "").strip()[:500],
                 # 음악 규칙 (폴더 규칙의 한 가지): media "music" - mp3·flac 등을 태그 캡션·오디오로 (tgup/music.py)
                 # 유튜브 규칙 (폴더 규칙의 한 가지): media "youtube" - 링크를 주면 yt-dlp로 받아 올린다 (tgup/youtube.py)
                 # TV 녹화 규칙 (폴더 규칙의 한 가지): media "tv" - [TV 녹화] 탭에서 다 녹화한 것을 올린다 (tgup/tvrec.py)
                 "media": ("music" if r.get("kind") == "music" or r.get("media") == "music" else
-                          "youtube" if r.get("kind") == "youtube" or r.get("media") == "youtube" else
+                          "youtube" if r.get("kind") in ("youtube", "ytlist") or r.get("media") == "youtube" else
                           "tv" if r.get("kind") == "tv" or r.get("media") == "tv" else "video"),
                 # 음악 규칙: 처음 켤 때 폴더에 이미 있는 곡도 올릴지 (영상 규칙은 늘 새로 생긴 것만)
                 "upload_existing": bool(r.get("upload_existing", False)),
@@ -370,6 +372,12 @@ def clean_settings(raw):
             rule["height"] = 720
         alt = r.get("tg_alt") if isinstance(r.get("tg_alt"), list) else []
         rule["tg_alt"] = list(dict.fromkeys(str(a)[:16] for a in alt if a and str(a) != rule["tg"]))[:10]
+        if r.get("kind") == "ytlist" or (r.get("kind") == "folder" and r.get("media") == "youtube" and r.get("playlist")):
+            value = str(r.get("playlist") or "").strip()
+            rule["playlist"] = (youtube.playlist_id(value) or
+                                youtube.playlist_id("https://www.youtube.com/playlist?list=" + value))
+            if not rule["playlist"]:
+                raise ValueError("유튜브 재생목록 규칙은 재생목록 주소를 넣어 주세요 (믹스는 안 됩니다).")
         if r.get("kind") == "shyni" or rule["shyni"]:
             if not re.fullmatch(r"\d{1,9}", rule["shyni"]):
                 raise ValueError("샤이니 규칙은 라이브러리를 골라 주세요.")
@@ -389,13 +397,13 @@ def clean_settings(raw):
                 rule["caption"] = TV_CAPTION
         if rule["media"] == "youtube":   # 폴더는 이 서버 안 (받은 파일을 잠깐 두는 곳), 자막은 기다리지 않음
             rule["folder"] = youtube.rule_folder(rule["id"])
-            rule["wait_subs"], rule["upload_existing"] = False, False
+            rule["wait_subs"], rule["upload_existing"] = False, bool(rule["playlist"]) and rule["upload_existing"]
             if rule["caption"] == DEFAULT_CAPTION:
                 rule["caption"] = youtube.YT_CAPTION
         if rule["kind"] == "folder":
             rule["folder"] = folder_watch.clean_folder(rule["folder"])
             rule["plex"], rule["section"] = "", ""
-            rule["section_title"] = ((rule["section_title"] or "샤이니") if rule["shyni"] else "유튜브" if rule["media"] == "youtube" else "TV 녹화" if rule["media"] == "tv" else
+            rule["section_title"] = ((rule["section_title"] or "샤이니") if rule["shyni"] else "유튜브 재생목록" if rule["playlist"] else "유튜브" if rule["media"] == "youtube" else "TV 녹화" if rule["media"] == "tv" else
                                      rule["folder"].rstrip("/").rsplit("/", 1)[-1].rsplit(":", 1)[-1] or rule["folder"])
             if not (rule["tg"] and re.fullmatch(r"-?\d+", rule["channel"])):
                 raise ValueError("규칙마다 텔레그램 채널을 골라 주세요.")
