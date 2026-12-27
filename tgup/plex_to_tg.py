@@ -75,7 +75,7 @@ import os
 import shutil
 import time
 
-from . import folder_watch, hardsub_llm, music, plexrelay, shyni, tgaccount as telegram_src, throttle, compat as transcode
+from . import folder_watch, hardsub_llm, music, plexrelay, shyni, tgaccount as telegram_src, throttle, youtube, compat as transcode
 from .p2t import common
 from .p2t.caption import (  # noqa: F401 - 예전처럼 plex_to_tg.X로 쓰는 곳(service·mcp·테스트)이 있다
     _Blank, _SRT_TIME, _ass_fmt, _ass_sec, _name_key, _plain_title, _srt_fmt, _srt_sec, clean_key, ep_label,
@@ -427,11 +427,14 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
         # 1) 바깥(폴더·Plex)에서 목록부터 받는다 - 받는 동안 올리는 줄이 상태 파일을 고칠 수 있어서, 상태는 다 받은 뒤에 한 번에 읽고 쓴다
         got, doubt = {}, {}
         for rule in st["rules"]:
-            if not rule["enabled"] or rule.get("media") in ("youtube", "tv"):   # 유튜브·TV 녹화 규칙은 넣어 줄 때만 (폴더를 보지 않음)
+            if not rule["enabled"] or (rule.get("media") in ("youtube", "tv") and not rule.get("playlist")):   # 링크·TV 규칙은 넣어 줄 때만
                 continue
             try:
-                got[rule["id"]] = await self._scan_rule(rule) if rule["kind"] == "folder" else await self._recent(rule)
-                if rule["kind"] == "folder" and not rule.get("shyni") and not got[rule["id"]]:
+                if rule.get("playlist"):
+                    got[rule["id"]] = await youtube.list_playlist(rule["playlist"])
+                else:
+                    got[rule["id"]] = await self._scan_rule(rule) if rule["kind"] == "folder" else await self._recent(rule)
+                if rule["kind"] == "folder" and not rule.get("shyni") and not rule.get("playlist") and not got[rule["id"]]:
                     doubt[rule["id"]] = await folder_watch.empty_doubt(rule["folder"])
             except folder_watch.FolderError as e:   # 이 폴더만 못 봄 - 다른 규칙은 계속
                 errors.append(f"{rule['section_title']}: {e}")
@@ -446,7 +449,9 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
             if rule["id"] not in got:
                 continue
             rs = state["rules"].setdefault(rule["id"], {"done": [], "fails": {}})
-            if rule.get("shyni"):
+            if rule.get("playlist"):
+                files = self._playlist_new(rule, rs, got[rule["id"]])
+            elif rule.get("shyni"):
                 files, note = self._shyni_new(rule, rs, got[rule["id"]])
                 if note:
                     log.info("자동 올리기: %s: %s", rule["section_title"], note)
@@ -491,6 +496,15 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
                 elif r.get("at", 0) <= now and (rule["id"], key) not in queued:
                     self.queue.append({"rule": rule["id"], "key": key, "title": r.get("title", key), **job_keep(r)})
                     queued.add((rule["id"], key))
+            if rule.get("playlist"):
+                for vid, title in files:   # (줄에서 지운 영상이 다시 들어오지 않게 pl_seen에 적어 둔다)
+                    key = youtube.key_of(vid)
+                    if key not in done and (rule["id"], key) not in queued and key not in rs.get("fails", {}):
+                        youtube.save_request(rule["folder"], key, youtube.watch_url(vid), title)
+                        self.queue.append({"rule": rule["id"], "key": key, "title": title or youtube.label_of(key), "manual": True})
+                        queued.add((rule["id"], key))
+                    rs["pl_seen"].append(vid)
+                continue
             if rule["kind"] == "folder":
                 self._requeue_cut(rule, rs, [f for f in got[rule["id"]] if not f.get("missing")], queued)
                 self._queue_files(rule, rs, files, done, queued)
@@ -508,6 +522,16 @@ class Mirror(MirrorQueue, MirrorPoster, MirrorUpload, MirrorSend, MirrorMedia):
         self._queue_changed()
         if errors:
             raise RuntimeError(" / ".join(errors))
+
+    @staticmethod
+    def _playlist_new(rule, rs, items):
+        """재생목록 기준을 잡고, 기준 뒤에 새로 들어온 영상만 재생목록 차례대로 돌려준다"""
+        if "baseline" not in rs or rs.get("pl_src") != rule["playlist"]:
+            rs["baseline"] = int(time.time())
+            rs["pl_src"] = rule["playlist"]
+            rs["pl_seen"] = [] if rule.get("upload_existing") else [vid for vid, _ in items]
+        seen = set(rs.setdefault("pl_seen", []))
+        return [(vid, title) for vid, title in items if vid not in seen]
 
     def _requeue_cut(self, rule, rs, files, queued):
         """2.5.7까지: 나눠 올리다 서버가 다시 켜지면 자기가 올린 첫 조각을 보고 '중복'으로 건너뛰어 앞부분만 채널에 남았다.

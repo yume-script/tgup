@@ -27,6 +27,12 @@ from tgup import compat, youtube  # noqa: E402
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
 a = sys.argv[1:]
+if "--flat-playlist" in a and a[a.index("--print") + 1] != "id":
+    for vid, title in json.loads(os.environ.get("FAKE_LIST") or "[]"):
+        print(a[a.index("--print") + 1].replace("%(id)s", vid).replace("%(title)s", title))
+    if os.environ.get("FAKE_LIST_FAIL"):
+        print(os.environ["FAKE_LIST_FAIL"], file=sys.stderr); sys.exit(1)
+    sys.exit(0)
 if "--flat-playlist" in a:
     print("aaaaaaaaaaa"); print("bbbbbbbbbbb"); sys.exit(0)
 if "nsfw" in a[-1]:
@@ -122,7 +128,8 @@ class DownloadTest(unittest.TestCase):
         self.folder = os.path.join(self.d, "rule")
 
     def tearDown(self):
-        os.environ.pop("YTDLP_PATH", None)
+        for k in ("YTDLP_PATH", "FAKE_LIST", "FAKE_LIST_FAIL"):
+            os.environ.pop(k, None)
         shutil.rmtree(self.d, ignore_errors=True)
 
     def test_download_names_and_cleanup(self):
@@ -174,6 +181,23 @@ class DownloadTest(unittest.TestCase):
             asyncio.run(youtube.download("https://www.youtube.com/watch?v=fail", self.folder, "yt-fail", 720))
         self.assertIn("Video unavailable", str(cm.exception))
 
+    def test_playlist_id_kinds(self):
+        u = "https://www.youtube.com/playlist?list="
+        self.assertEqual([youtube.playlist_id(u + x) for x in ("WL", "LL", "RDdQw4w9WgXcQ", "PLabcdefghij123", "XX")], ["WL", "LL", "", "PLabcdefghij123", ""])
+
+    def test_list_playlist(self):
+        os.environ["FAKE_LIST"] = json.dumps([["aaaaaaaaaaa", "가 나"], ["bbbbbbbbbbb", "[Private video]"], ["ccccccccccc", "NA"], ["aaaaaaaaaaa", "가 나"], ["x", "y"]])
+        self.assertEqual(asyncio.run(youtube.list_playlist("PLabcdefghij123")), [("aaaaaaaaaaa", "가 나"), ("ccccccccccc", "")])
+        os.environ["FAKE_LIST_FAIL"] = "ERROR: page 2"
+        with self.assertRaises(RuntimeError):            # 일부만 읽힌 목록은 쓰지 않는다
+            asyncio.run(youtube.list_playlist("PLabcdefghij123"))
+        os.environ["FAKE_LIST"] = "[]"
+        os.environ["FAKE_LIST_FAIL"] = "ERROR: Sign in to confirm you're not a bot"
+        with self.assertRaises(youtube.LoginRequired):
+            asyncio.run(youtube.list_playlist("PLabcdefghij123"))
+        os.environ.pop("FAKE_LIST_FAIL")
+        self.assertEqual(asyncio.run(youtube.list_playlist("PLabcdefghij123")), [])
+
     def test_expand_playlist(self):
         got = asyncio.run(youtube.expand("https://www.youtube.com/playlist?list=PLabcdefghij123\nhttps://youtu.be/aaaaaaaaaaa"))
         self.assertEqual([v for v, _ in got], ["yt-aaaaaaaaaaa", "yt-bbbbbbbbbbb"])   # 같은 영상은 한 번
@@ -204,6 +228,72 @@ class MirrorYoutubeTest(DownloadTest):
         self.assertEqual((r["kind"], r["media"], r["wait_subs"], r["height"], r["section_title"]), ("folder", "youtube", False, 1080, "유튜브"))
         self.assertEqual(r["folder"], youtube.rule_folder("yt1"))
         self.assertEqual(r["caption"], youtube.YT_CAPTION)
+
+    def _playlist_rule(self, **kw):
+        st = self.m.clean_settings({"rules": [{"id": "pl1", "kind": "ytlist", "tg": "tg", "channel": "-100",
+                                               "playlist": "https://www.youtube.com/playlist?list=PLabcdefghij123&si=x", **kw}]})
+        return st
+
+    def test_playlist_settings(self):
+        r = self._playlist_rule()["rules"][0]
+        self.assertEqual((r["kind"], r["media"], r["playlist"], r["section_title"], r["upload_existing"], r["wait_subs"]),
+                         ("folder", "youtube", "PLabcdefghij123", "유튜브 재생목록", False, False))
+        self.assertEqual(self.m.clean_settings({"rules": [r]})["rules"][0], r)      # 저장한 것을 다시 읽어도 그대로
+        r = self._playlist_rule(upload_existing=True, playlist="WL")["rules"][0]    # id만 넣어도
+        self.assertEqual((r["playlist"], self.m.clean_settings({"rules": [r]})["rules"][0]["upload_existing"]), ("WL", True))
+        for bad in ("", "https://example.com/x", "https://www.youtube.com/playlist?list=RDabcdefghijk", "https://youtu.be/aaaaaaaaaaa"):
+            with self.assertRaises(ValueError):
+                self._playlist_rule(playlist=bad)
+        self.assertEqual(self.rule["playlist"], "")
+        self.assertEqual(self.m.clean_settings({"rules": [{**r, "kind": "youtube"}]})["rules"][0]["playlist"], "")   # 종류를 링크로 바꿈
+
+    def test_playlist_check(self):
+        mir = self.m.Mirror(None, None, lambda *a: None, None)
+        mir.queue, mir.wake = [], lambda: None
+        vids = lambda *v: os.environ.update(FAKE_LIST=json.dumps([[x * 11, "제목 " + x] for x in v]))
+        check = lambda st: asyncio.run(mir.check_all(st))
+        keys = lambda: [j["key"][3] for j in mir.queue]
+        st = self._playlist_rule()
+        vids("a", "b")
+        check(st)
+        self.assertEqual(keys(), [])                     # 처음: 기준만
+        vids("c", "a", "b", "d")
+        check(st)
+        check(st)
+        self.assertEqual(keys(), ["c", "d"])             # 새 영상만 한 번, 앞에 넣어도 뒤에 넣어도
+        self.assertEqual((mir.queue[0]["title"], youtube.load_request(st["rules"][0]["folder"], mir.queue[0]["key"])["url"]),
+                         ("제목 c", youtube.watch_url("c" * 11)))
+        mir.queue.clear()                                # 줄에서 지운 영상은 다시 들어오지 않는다
+        check(st)
+        os.environ["FAKE_LIST_FAIL"] = "ERROR: x"
+        vids("e")
+        with self.assertRaises(RuntimeError):
+            check(st)
+        os.environ.pop("FAKE_LIST_FAIL")
+        vids("a", "b", "c", "d")
+        check(st)
+        self.assertEqual(keys(), [])                     # 읽기 실패가 기준을 망치지 않는다
+        st = self._playlist_rule(playlist="PLzzzzzzzzzz999")
+        vids("x", "y")
+        check(st)
+        self.assertEqual(keys(), [])                     # 재생목록을 바꾸면 기준을 새로
+        vids("x", "y", "z")
+        check(st)
+        self.assertEqual(keys(), ["z"])
+
+    def test_playlist_existing_and_retry(self):
+        mir = self.m.Mirror(None, None, lambda *a: None, None)
+        mir.queue, mir.wake = [], lambda: None
+        st = self._playlist_rule(upload_existing=True)
+        os.environ["FAKE_LIST"] = json.dumps([["a" * 11, "가"], ["b" * 11, "나"]])
+        asyncio.run(mir.check_all(st))
+        self.assertEqual([j["title"] for j in mir.queue], ["가", "나"])
+        mir.queue.clear()
+        state = self.m.load_state()
+        state["rules"]["pl1"].update(fails={"yt-" + "a" * 11: 1}, retry={"yt-" + "a" * 11: {"title": "가", "at": 1}})
+        self.m.save_state(state)
+        asyncio.run(mir.check_all(st))
+        self.assertEqual([j["title"] for j in mir.queue], ["가"])   # 실패한 것은 정해진 때 다시
 
     def test_add_and_upload(self):
         m = self.m

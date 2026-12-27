@@ -1162,7 +1162,7 @@
         const rows = [];
         // [공통] [규칙1] [규칙2] … 탭 - 규칙이 많아도 한 번에 하나만 보이게 (고른 탭은 다시 그려도 기억: rulesTabSel)
         const ruleTabs = h('div', { class: 'tgup-subtabs rule-tabs', role: 'tablist' });
-        const KIND_NAME = { plex: 'Plex', shyni: '샤이니', folder: '폴더', music: '음악', youtube: '유튜브·X', tv: 'TV 녹화' };
+        const KIND_NAME = { plex: 'Plex', shyni: '샤이니', folder: '폴더', music: '음악', youtube: '유튜브·X', ytlist: '유튜브 재생목록', tv: 'TV 녹화' };
         let commonBox = null;
         let cur = 'common';   // 'common' 또는 규칙 row
         const selectTab = (t) => {
@@ -1184,18 +1184,26 @@
         const addRule = (r = {}) => {
             const enabledIn = h('input', { type: 'checkbox', checked: r.enabled !== false });
             const isMusic = r.media === 'music';
-            const isYt = r.media === 'youtube';
+            const isYt = r.media === 'youtube' && !r.playlist;
+            const isYtList = r.media === 'youtube' && !!r.playlist;
             const isTv = r.media === 'tv';
             const isShy = !!r.shyni;
             const shyni = opts.shyni || { on: false, sections: [] };
             const kindSel = h('select', { class: 'select' }, opt('plex', 'Plex 라이브러리', r.kind !== 'folder' && !!opts.plex.length),
                 opt('shyni', '샤이니 라이브러리', isShy),
-                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isShy && !isMusic && !isYt && !isTv) || (!opts.plex.length && !isShy && !isMusic && !isYt && !isTv && r.kind !== 'folder')),
+                opt('folder', 'rclone 드라이브 · 폴더', (r.kind === 'folder' && !isShy && !isMusic && !isYt && !isYtList && !isTv) || (!opts.plex.length && !isShy && !isMusic && !isYt && !isYtList && !isTv && r.kind !== 'folder')),
                 opt('music', '음악 (rclone 드라이브 · 폴더)', isMusic),
                 opt('youtube', '유튜브·X 링크', isYt),
+                opt('ytlist', '유튜브 재생목록 (저장하면 자동 올리기)', isYtList),
                 opt('tv', 'TV 녹화 (녹화한 것 올리기)', isTv));
             // 음악 규칙: 처음 켤 때 폴더에 이미 있는 곡도 올릴지
             const existIn = h('input', { type: 'checkbox', checked: !!r.upload_existing });
+            const playlistExistIn = h('input', { type: 'checkbox', checked: !!r.upload_existing });
+            const playlistIn = h('input', { class: 'input', type: 'url', placeholder: 'https://www.youtube.com/playlist?list=...',
+                value: r.playlist ? `https://www.youtube.com/playlist?list=${r.playlist}` : '' });
+            const playlistField = field('유튜브 재생목록 주소', playlistIn);
+            const playlistNote = h('p', { class: 'field-hint', text: '유튜브에서 이 재생목록에 영상을 저장하면 확인 간격마다 새 영상을 찾아 이 채널에 올립니다. 재생목록은 "일부 공개"나 "공개"여야 합니다 (비공개·나중에 볼 동영상은 [유튜브·X 보내기] 탭에 쿠키를 넣어야 읽을 수 있음). 재생목록에서 빼도 이미 올린 것은 지우지 않습니다.' + (data.ytdlp ? '' : ' ⚠ 서버에 yt-dlp가 없습니다 - 설치 폴더에서 venv/bin/pip install yt-dlp') });
+            const playlistExistRow = h('label', { class: 'check' }, playlistExistIn, ' 처음 켤 때 이미 들어 있는 영상도 올리기');
             const folderIn = h('input', { class: 'input', placeholder: '/mnt/gdrive/영화 또는 gdrive:영화', value: r.shyni ? '' : r.folder || '' });
             const pickBtn = h('button', { class: 'btn', type: 'button', on: { click: () => pickFolder(folderIn) } }, icon('folder-open'), ' 고르기');
             const heightSel = h('select', { class: 'select' }, [[720, '720p'], [480, '480p'], [1080, '1080p'], [0, '원본 그대로']].map(([v, t]) =>
@@ -1323,14 +1331,17 @@
             const syncKind = () => {
                 const music = kindSel.value === 'music';
                 const tv = kindSel.value === 'tv';
-                const yt = kindSel.value === 'youtube' || tv;   // (TV 녹화도 유튜브처럼 폴더를 고르지 않고 자막을 기다리지 않음)
+                const yt = ['youtube', 'ytlist'].includes(kindSel.value) || tv;   // (TV 녹화도 유튜브처럼 폴더를 고르지 않고 자막을 기다리지 않음)
                 const folder = kindSel.value === 'folder' || music;
                 const shy = kindSel.value === 'shyni';
                 tvNote.classList.toggle('hidden', !tv);
                 videoOnly.forEach((el) => el.classList.toggle('hidden', music));
                 relayField.classList.toggle('hidden', music);
                 musicNote.classList.toggle('hidden', !music);
-                ytNote.classList.toggle('hidden', !yt || tv);
+                ytNote.classList.toggle('hidden', kindSel.value !== 'youtube');
+                playlistField.classList.toggle('hidden', kindSel.value !== 'ytlist');
+                playlistNote.classList.toggle('hidden', kindSel.value !== 'ytlist');
+                playlistExistRow.classList.toggle('hidden', kindSel.value !== 'ytlist');
                 modeRow.classList.toggle('hidden', music || yt);   // (유튜브는 자막을 기다리지 않음 - 받은 한국어 자막 입히기만)
                 syncMode();
                 test.classList.toggle('hidden', yt);
@@ -1370,7 +1381,7 @@
                 h('label', { class: 'check' }, modeWait, ' 자막 기다리기'),
                 waitBox);
             const syncMode = () => {
-                const yt = kindSel.value === 'youtube' || kindSel.value === 'tv';
+                const yt = kindSel.value === 'youtube' || kindSel.value === 'ytlist' || kindSel.value === 'tv';
                 waitBox.classList.toggle('hidden', !modeWait.checked);
                 directBox.classList.toggle('hidden', yt || kindSel.value === 'music' || !modeNow.checked);
                 // 자막 입히기 체크박스: 유튜브는 자막 칸 아래, 바로 올리기는 그 설명 아래, 자막 기다리기는 대기 칸 안
@@ -1384,8 +1395,8 @@
             videoOnly.push(heightRow, capRow, cloudRow);
             const card = h('div', { class: 'mirror-rule' },
                 h('div', { class: 'toolbar' }, h('label', { class: 'check' }, enabledIn, ' 켜기'), kindSel),
-                h('div', { class: 'row-2 mirror-pick' }, plexField, shyField, folderField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
-                musicNote, ytNote, tvNote, existRow, heightRow, cloudRow, delSrcRow,
+                h('div', { class: 'row-2 mirror-pick' }, plexField, shyField, folderField, playlistField, field('올릴 텔레그램 계정 · 채널', h('div', { class: 'toolbar' }, opts.telegram.length > 1 || (r.tg && r.tg !== 'tg') ? accSel : null, chSel))),
+                musicNote, ytNote, playlistNote, playlistExistRow, tvNote, existRow, heightRow, cloudRow, delSrcRow,
                 altField, relayField,
                 modeRow, capRow,
                 h('div', { class: 'toolbar' }, test, testNote, del));
@@ -1395,11 +1406,13 @@
                 const shy = kindSel.value === 'shyni';
                 return { id: row.id, enabled: enabledIn.checked, kind: kindSel.value, folder: folderIn.value.trim(),
                     height: Number(heightSel.value), plex, section, shyni: shy ? shySel.value : '',
-                    section_title: (((shy ? shySel : plexSel).selectedOptions[0] || {}).dataset || {}).name || '',
+                    section_title: kindSel.value === 'ytlist' ? '유튜브 재생목록' : (((shy ? shySel : plexSel).selectedOptions[0] || {}).dataset || {}).name || '',
+                    playlist: kindSel.value === 'ytlist' ? playlistIn.value.trim() : '',
                     tg: baseAcc(), tg_auto: accSel.value === 'auto', channel: chSel.value, channel_title: ((chSel.selectedOptions[0] || {}).dataset || {}).name || '', caption: capIn.value,
                     wait_subs: modeWait.checked, wait_min: Math.max(0, Math.round(Number(minIn.value) || 0)),
                     burn_subs: burnIn.checked, skip_cloud: cloudIn.checked, delete_src: delSrcIn.checked,
-                    tg_alt: Object.entries(altChecks).filter(([, c]) => c.checked).map(([k]) => k), upload_existing: existIn.checked,
+                    tg_alt: Object.entries(altChecks).filter(([, c]) => c.checked).map(([k]) => k),
+                    upload_existing: kindSel.value === 'ytlist' ? playlistExistIn.checked : existIn.checked,
                     relay_channels: Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k]) => k),
                     relay_titles: Object.fromEntries(Object.entries(relayChecks).filter(([, x]) => x.c.checked).map(([k, x]) => [k, x.title])) };
             } };
@@ -1426,6 +1439,8 @@
         save.addEventListener('click', async () => {
             const bad = rows.find((x) => !x.get().channel);   // 채널을 안 고른 규칙 - 그 탭을 열어 보여 줌
             if (bad) { selectTab(bad); toast(`규칙 "${bad.label().text}"의 텔레그램 채널을 골라 주세요.`, 'error', 6000); return; }
+            const badList = rows.find((x) => x.get().kind === 'ytlist' && !x.get().playlist);
+            if (badList) { selectTab(badList); toast(`규칙 "${badList.label().text}"의 유튜브 재생목록 주소를 넣어 주세요.`, 'error', 6000); return; }
             const badLib = rows.find((x) => x.get().kind === 'shyni' && !x.get().shyni);
             if (badLib) { selectTab(badLib); toast(`규칙 "${badLib.label().text}"의 샤이니 라이브러리를 골라 주세요.`, 'error', 6000); return; }
             save.disabled = true;
