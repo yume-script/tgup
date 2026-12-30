@@ -4,8 +4,6 @@
   'use strict';
   var THEMES = [['dark', '어둡게'], ['light', '밝게'], ['black', '검정'], ['navy', '남색'], ['auto', '시스템 따라']];
   var ACCENTS = [['amber', '호박'], ['blue', '파랑'], ['green', '초록'], ['purple', '보라'], ['red', '빨강'], ['pink', '분홍'], ['teal', '청록']];
-  var ACCENT_HEX = { amber: ['#e5a00d', '#141517'], blue: ['#3b82f6', '#ffffff'], green: ['#22c55e', '#06200f'],   // [바탕, 그림] - BOA와 같은 값
-    purple: ['#a855f7', '#ffffff'], red: ['#ef4444', '#ffffff'], pink: ['#ec4899', '#ffffff'], teal: ['#14b8a6', '#032420'] };
   var THEME_KEY = 'bo_theme';   // (BOA와 같은 키 - 같은 주소에서 쓰던 테마를 그대로)
 
   function h(tag, attrs, children) {
@@ -30,25 +28,20 @@
     var t = readTheme();
     document.documentElement.setAttribute('data-theme', t.theme || 'dark');
     document.documentElement.setAttribute('data-accent', t.accent || 'amber');
-    setFavicon(t.accent);
+    setFavicon();
   }
   function saveTheme(t) { try { localStorage.setItem(THEME_KEY, JSON.stringify(t)); } catch (e) { /* 저장소를 못 쓰는 브라우저 */ } applyTheme(); }
 
   // 로고(로그인·위쪽 바): 색은 theme.css(.logo-bg/.logo-ink)가 강조색으로 칠한다. 아래 파비콘과 같은 그림
   var LOGO_SVG = '<svg class="logo" viewBox="0 0 64 64" aria-hidden="true"><rect class="logo-bg" width="64" height="64" rx="15"/>'
-    + '<circle class="logo-ink" cx="27" cy="33" r="19"/><circle class="logo-bg" cx="37" cy="26" r="15.5"/>'
-    + '<g class="logo-ink"><circle cx="33" cy="29.5" r="5"/><circle cx="39" cy="25" r="7"/><circle cx="45" cy="29.5" r="5"/>'
-    + '<rect x="33" y="27" width="12" height="7.5"/></g></svg>';
-  // 파비콘: 다른 앱(BOA·YMPlayer·빌리지)과 같은 초승달에 표식만 구름. 지금 강조색을 따른다 (web/icon-512.png도 같은 그림)
-  function setFavicon(accent) {
-    var c = ACCENT_HEX[accent] || ACCENT_HEX.amber;
-    var svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="' + c[0] + '"/>'
-      + '<circle cx="27" cy="33" r="19" fill="' + c[1] + '"/><circle cx="37" cy="26" r="15.5" fill="' + c[0] + '"/>'
-      + '<g fill="' + c[1] + '"><circle cx="33" cy="29.5" r="5"/><circle cx="39" cy="25" r="7"/><circle cx="45" cy="29.5" r="5"/>'
-      + '<rect x="33" y="27" width="12" height="7.5"/></g></svg>';
+    + '<circle class="logo-ink" cx="23" cy="37" r="17"/><circle class="logo-bg" cx="33" cy="29" r="14.5"/>'
+    + '<path class="logo-ink" style="stroke:var(--accent);stroke-width:7;stroke-linejoin:round;paint-order:stroke" d="M34 37A7.5 7.5 0 0 1 33 22.5A9.5 9.5 0 0 1 51 22.5A7.5 7.5 0 0 1 50 37Z"/></svg>';
+  // 파비콘: 초승달 + 구름. 바탕은 이 앱의 고유색(파랑)으로 고정해 다른 앱(BOA·BO3D·YMPlayer·빌리지) 탭과 구분한다 (web/icon-512.png도 같은 그림)
+  var FAVICON_SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="15" fill="#1d8fe8"/><circle cx="23" cy="37" r="17" fill="#fff"/><circle cx="33" cy="29" r="14.5" fill="#1d8fe8"/><path d="M34 37A7.5 7.5 0 0 1 33 22.5A9.5 9.5 0 0 1 51 22.5A7.5 7.5 0 0 1 50 37Z" fill="#fff" stroke="#1d8fe8" stroke-width="7" stroke-linejoin="round" paint-order="stroke"/></svg>';
+  function setFavicon() {
     var link = document.querySelector('link[rel="icon"]') || document.head.appendChild(h('link', { rel: 'icon' }));
     link.type = 'image/svg+xml';
-    link.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+    link.href = 'data:image/svg+xml,' + encodeURIComponent(FAVICON_SVG);
   }
   applyTheme();
 
